@@ -20,6 +20,14 @@ if (!BASE_REF) {
   process.exit(0);
 }
 
+// The base ref comes from the workflow context. Keep it to a plain ref name: a value starting
+// with "-" would be read by git as an option (--upload-pack, say) rather than as a ref.
+if (BASE_REF.startsWith('-') || !/^[A-Za-z0-9._/-]+$/.test(BASE_REF)) {
+  console.error('Refusing an unexpected BASE_REF.');
+  console.log('[]');
+  process.exit(0);
+}
+
 let diff = '';
 try {
   execFileSync('git', ['fetch', '--no-tags', '--depth=1', 'origin', BASE_REF], { stdio: 'ignore' });
