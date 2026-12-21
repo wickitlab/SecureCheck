@@ -16,12 +16,18 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 20 is what the action and scan.yml give a consumer by default.
+        node: [20, 22]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
-      - run: node --test "scripts/**/*.test.mjs"
+          node-version: ${{ matrix.node }}
+      # The review script needs the Anthropic SDK. Its test runs it for real, so a bump that breaks it fails here.
+      - run: npm install --no-package-lock --no-audit --no-fund --ignore-scripts
+      - run: node --test scripts/*.test.mjs
 
   automerge:
     name: Auto-merge Dependabot patch updates
