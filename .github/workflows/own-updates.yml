@@ -1,0 +1,23 @@
+name: Own updates
+
+# SecureCheck's own dependencies, handled by the workflow its users call.
+on:
+  schedule:
+    - cron: '30 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      trial:
+        description: 'Only say what would be merged'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: read
+  actions: read
+
+jobs:
+  updates:
+    uses: ./.github/workflows/updates.yml
+    with:
+      trial: ${{ inputs.trial == true }}

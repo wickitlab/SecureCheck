@@ -1,0 +1,48 @@
+name: Updates
+
+# Merges the small updates Dependabot proposes and lists the rest, see scripts/updates.mjs for the
+# rules. Call it from a workflow that runs on a schedule, never on a pull request: then the rules come
+# from your main branch and a pull request can not change them. It runs no code of your repository.
+on:
+  workflow_call:
+    inputs:
+      tests:
+        description: 'File name of the workflow that tests a pull request'
+        type: string
+        default: ci.yml
+      jobs:
+        description: 'The jobs of that workflow that must have passed, separated by commas. Left empty, all of them must have, and none may have been skipped'
+        type: string
+        default: ''
+      trial:
+        description: 'Only say what would be merged'
+        type: boolean
+        default: false
+
+# As in scan.yml, the caller decides what the job may do:
+#   contents: write       to merge
+#   pull-requests: read   to look at the updates
+#   actions: read         to see whether their tests passed
+concurrency:
+  group: securecheck-updates-${{ github.repository }}
+
+jobs:
+  updates:
+    name: Updates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out SecureCheck
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      - name: Go through the open updates
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TESTS: ${{ inputs.tests }}
+          JOBS: ${{ inputs.jobs }}
+          TRIAL: ${{ inputs.trial }}
+        run: node scripts/updates.mjs
