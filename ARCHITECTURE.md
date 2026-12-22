@@ -58,6 +58,7 @@ caller's updates.yml, on a schedule, from the main branch
 - **The size of a step comes from the text GitHub signed**, not from the title or the description, which can be edited.
 - **What comes in is the difference between two lock files**, the one the update started from and the one it has now. That shows the packages deep down too, and the same version from another address. A file in a form that is not known counts as unread, not as empty.
 - **The merge names the commit that was checked.** If the branch moved in the meantime, GitHub refuses.
+- **The branch is deleted by us.** GitHub does it after a person merged but not after a job did, and Dependabot only does it most of the time. When something was pushed to it since the merge, it stays.
 - A pull request that could not be checked is left alone and turns the run red.
 
 ## Versions

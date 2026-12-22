@@ -33,6 +33,7 @@ export function github({ token, api = 'https://api.github.com', ...how }) {
     get: async (path) => (await send(api + path)).json(),
     file: async (path) => (await send(api + path, { accept: 'application/vnd.github.raw+json' })).text(),
     put: async (path, body) => (await send(api + path, { method: 'PUT', body })).json(),
+    delete: async (path) => void (await send(api + path, { method: 'DELETE' })),
     /** Every page of a list. */
     async all(path) {
       const items = [];

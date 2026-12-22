@@ -2,6 +2,12 @@
 
 All notable changes to SecureCheck. The format is based on [Keep a Changelog](https://keepachangelog.com/), and versions follow [semantic versioning](https://semver.org/).
 
+## [2.1.2] - 2026-12-22
+
+### Fixed
+
+- `updates.yml` left the branch of an update behind after it went in. GitHub deletes a merged branch only when a person merges, and Dependabot does it only most of the time. Now `updates.yml` does it.
+
 ## [2.1.1] - 2026-12-22
 
 ### Security

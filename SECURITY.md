@@ -7,7 +7,7 @@ SecureCheck runs inside other people's repositories. This page says what it can 
 | Part | Permissions | What for |
 | --- | --- | --- |
 | Scan | `contents: read`, `vulnerability-alerts: read`, `security-events: write` | Read the code and the alert list, put findings in the Security tab |
-| Updates | `contents: write`, `pull-requests: read`, `actions: read` | Merge a checked update, read the pull requests and whether their tests passed |
+| Updates | `contents: write`, `pull-requests: read`, `actions: read` | Merge a checked update and delete its branch, read the pull requests and whether their tests passed |
 
 The permissions are written in your own workflow, so you can see and narrow them. The scan never writes to your code, your pull requests or your issues.
 
