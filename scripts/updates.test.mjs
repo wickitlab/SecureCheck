@@ -104,6 +104,7 @@ async function decide(pulls, { ctx = {}, repo = {}, registry = {} } = {}) {
   };
   const reg = {
     malicious: async () => [],
+    newHoles: async () => [],
     facts: async () => ({ published: ago(all[0].age), withdrawn: '' }),
     ...registry,
   };
@@ -172,6 +173,8 @@ test('what somebody has to look at, and why', async () => {
 test('what the registries say about the versions that come in', async () => {
   const facts = (answer) => ({ registry: { facts: async () => answer } });
   assert.match((await one({}, { registry: { malicious: async (p) => p } })).why, /a 1\.0\.1 is reported as malicious/);
+  const holed = await one({}, { registry: { newHoles: async ([p]) => (p.had[0].version === '1.0.0' ? [{ ...p, hole: 'GHSA-1, high' }] : []) } });
+  assert.deepEqual([holed.outcome, holed.merged, holed.why], ['yours', 0, 'a 1.0.1 (GHSA-1, high) has a known hole']);
   assert.match((await one({}, facts({ published: null, withdrawn: '' }))).why, /nobody says when/);
   assert.match((await one({}, facts({ published: null, withdrawn: 'is not on npm' }))).why, /a 1\.0\.1 is not on npm/);
   const young = await one({}, facts({ published: ago(6.9), withdrawn: '' }));
@@ -180,11 +183,12 @@ test('what the registries say about the versions that come in', async () => {
   assert.equal((await one({}, facts({ published: ago(7), withdrawn: '' }))).outcome, 'merged');
 });
 
-test('an install script and a warning by its makers count when they are new', async () => {
+test('an install script counts when it is new, a release its makers took back always', async () => {
   const facts = (what, ...versions) => ({ registry: { facts: async ({ version }) => ({ published: ago(30), withdrawn: '', [what]: versions.includes(version) }) } });
   assert.match((await one({}, facts('script', '1.0.1'))).why, /^a 1\.0\.1 brings a script that runs when it is installed/);
-  assert.match((await one({}, facts('deprecated', '1.0.1'))).why, /^the makers of a 1\.0\.1 advise against using it/);
-  for (const what of ['script', 'deprecated']) assert.equal((await one({}, facts(what, '1.0.0', '1.0.1'))).outcome, 'merged');
+  assert.equal((await one({}, facts('script', '1.0.0', '1.0.1'))).outcome, 'merged');
+  for (const versions of [['1.0.1'], ['1.0.0', '1.0.1']]) assert.match((await one({}, facts('takenBack', ...versions))).why, /^the makers of a 1\.0\.1 advise against using it/);
+  assert.equal((await one({}, facts('takenBack', '1.0.0'))).outcome, 'merged');
 });
 
 test('a script in a package that comes inside another one counts as well', async () => {

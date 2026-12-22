@@ -77,7 +77,7 @@ An update is merged when every line of this is true:
 2. Every package in it moves by a patch or a minor. Below 1.0.0 a minor counts as big, because that is how those projects use it.
 3. It only changes npm or Cargo files, including a lock file.
 4. Your tests passed on exactly this commit, in the last 14 days, and none of them was skipped. When you name the jobs that count, this is about those.
-5. Every version it brings, also the ones deep down, comes from the usual registry, is at least 7 days old, was not withdrawn and is not reported as malicious. For npm two more things count: no package starts to run a script when it is installed, and its makers do not advise against that version. What your project already lived with is no reason to stop.
+5. Every version it brings, also the ones deep down, comes from the usual registry, is at least 7 days old, was not withdrawn, is not reported as malicious and has no known hole that is rated high or critical, or not rated at all. For npm two more things count: no package starts to run a script when it is installed, and its makers did not take that version back. A hole or a script your project already lived with is no reason to stop, and neither is a package that nobody looks after any more.
 6. It still fits on the main branch.
 
 Most malicious releases are found within days, which is what the 7 days are for. Two updates that change the same lock file were never tested together, so only one of them goes in per run. Security updates go first.

@@ -2,6 +2,17 @@
 
 All notable changes to SecureCheck. The format is based on [Keep a Changelog](https://keepachangelog.com/), and versions follow [semantic versioning](https://semver.org/).
 
+## [2.1.0] - 2026-12-22
+
+### Added
+
+- An update that brings a version with a known hole is left to you when the hole is rated high or critical, or not rated at all, unless your project had it before.
+
+### Fixed
+
+- `updates.yml` held back every update that brings an npm package nobody looks after any more, even one deep down. npm marks those like a release its makers took back. Now only such a release holds an update back.
+- The question whether a version is reported as malicious took the first part of the answer for all of it.
+
 ## [2.0.0] - 2026-12-22
 
 The scan was rebuilt after measuring it on 31 repositories: 304 alarms about keys were all wrong, and several checks had reported zero for months because they crashed.

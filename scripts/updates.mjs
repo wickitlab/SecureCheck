@@ -104,12 +104,14 @@ export async function versionsProblem(incoming, { registry: reg, now }) {
   }));
   const withdrawn = facts.find((p) => p.withdrawn);
   if (withdrawn) return yours(`${label(withdrawn)} ${withdrawn.withdrawn}`);
-  // What the project already lived with is no news: a script it ran before, a line nobody looks after any more.
+  const back = facts.filter((p) => p.takenBack);
+  if (back.length) return yours(`the makers of ${list(back.map(label))} advise against using it`);
+  const holed = await reg.newHoles(incoming);
+  if (holed.length) return yours(`${list(holed.map((p) => `${label(p)} (${p.hole})`))} has a known hole`);
+  // A script the project ran before is no news.
   const news = (key) => facts.filter((p) => p[key] && !p.had.some((old) => old[key]));
   const scripts = [...news('script'), ...news('packedScript')];
   if (scripts.length) return yours(`${list(scripts.map(label))} brings a script that runs when it is installed`);
-  const against = news('deprecated');
-  if (against.length) return yours(`the makers of ${list(against.map(label))} advise against using it`);
   const undated = facts.find((p) => !p.published);
   if (undated) return yours(`nobody says when ${label(undated)} came out`);
   const newest = facts.sort((a, b) => Date.parse(b.published) - Date.parse(a.published))[0];

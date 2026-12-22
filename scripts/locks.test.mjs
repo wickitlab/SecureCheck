@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { added, crateIndexUrl, isLock, readLock, registry } from './locks.mjs';
+import { added, crateIndexUrl, isLock, readLock, registry, takenBack } from './locks.mjs';
 
 const npm = (packages) => JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'me' }, ...packages } });
 const from = (name, version) => ({ version, resolved: `https://registry.npmjs.org/${name}/-/${name.split('/').pop()}-${version}.tgz`, integrity: `sha512-${name}${version}` });
@@ -110,6 +110,22 @@ const site = (pages) => {
   return { asked, registry: registry({ fetch, wait: 1 }) };
 };
 
+test('a release its makers took back is something else than one nobody looks after any more', () => {
+  // A star marks a version its makers advise against.
+  const back = (list) => [...takenBack(Object.fromEntries(list.split(' ').map((v) => (v.endsWith('*') ? [v.slice(0, -1), { deprecated: 'why' }] : [v, {}]))))].join(' ');
+  assert.equal(back('1.0.0* 2.0.0* 2.0.2*'), '', 'the whole package');
+  assert.equal(back('7.1.0* 7.2.3* 8.0.0 13.0.0'), '', 'an old line');
+  assert.equal(back('0.4.0* 0.4.1* 0.5.0'), '', 'an old line below 1.0.0');
+  assert.equal(back('1.0.0 1.0.1* 1.0.2'), '1.0.1', 'one release, a newer one is fine');
+  assert.equal(back('10.4.5* 10.5.0 13.0.0'), '10.4.5', 'an old line that got a repaired release');
+  assert.equal(back('0.4.0 0.4.1* 0.5.0'), '0.4.1');
+  assert.equal(back('0.0.3* 0.0.4'), '0.0.3');
+  assert.equal(back('3.9.0 4.0.0*'), '4.0.0', 'back to the version before');
+  assert.equal(back('3.9.0* 3.8.0* 2.5.0'), '3.9.0 3.8.0');
+  assert.equal(back('1.0.0* 1.1.0-beta.1'), '', 'a trial version says nothing about the line');
+  assert.equal(back('1.0.0-beta.1 1.0.0-beta.2* 1.0.0-beta.3'), '1.0.0-beta.2', 'unless there is nothing else');
+});
+
 test('what is known about a version, asked once per package', async () => {
   const { asked, registry: reg } = site({
     'https://registry.npmjs.org/%40s%2Fa': JSON.stringify({
@@ -119,9 +135,9 @@ test('what is known about a version, asked once per package', async () => {
     'https://index.crates.io/se/rd/serde': '{"vers":"1.0.0","pubtime":"2026-02-01T00:00:00Z"}\n{"vers":"1.1.0","yanked":true}\n{"vers":"1.0.9+spec-1.1.0"}\n{"vers":"2.0.0-rc.1"}\n',
   });
   const npmFacts = (version) => reg.facts({ kind: 'npm', name: '@s/a', version });
-  assert.deepEqual(await npmFacts('1.0.0'), { published: '2026-01-01T00:00:00Z', withdrawn: '', deprecated: false, script: false });
-  assert.deepEqual(await npmFacts('1.0.1'), { published: null, withdrawn: '', deprecated: true, script: true });
-  assert.equal((await npmFacts('1.0.2')).deprecated, false);
+  assert.deepEqual(await npmFacts('1.0.0'), { published: '2026-01-01T00:00:00Z', withdrawn: '', takenBack: false, script: false });
+  assert.deepEqual(await npmFacts('1.0.1'), { published: null, withdrawn: '', takenBack: true, script: true });
+  assert.equal((await npmFacts('1.0.2')).takenBack, false);
   assert.match((await npmFacts('9.9.9')).withdrawn, /not on npm/);
   assert.match((await reg.facts({ kind: 'crate', name: 'serde', version: '1.1.0' })).withdrawn, /withdrawn/);
   assert.equal(await reg.latest({ kind: 'crate', name: 'serde' }), '1.0.9+spec-1.1.0');
@@ -132,12 +148,68 @@ test('what is known about a version, asked once per package', async () => {
   assert.deepEqual(asked.slice(-2).map((url) => url.split('/').at(-1)), Array(2).fill('a%2F..%2F..%2Fb%3Fc'));
 });
 
-test('only a report of malice counts, not every known hole', async () => {
+// The open list at osv.dev, with these reports about each version and these details about each report.
+const osv = (reports, details = {}) => site({
+  'https://api.osv.dev/v1/querybatch': ({ body }) => JSON.stringify({
+    results: JSON.parse(body).queries.map(({ package: { name }, version }) => (reports[`${name} ${version}`] ? { vulns: reports[`${name} ${version}`].split(' ').map((id) => ({ id })) } : {})),
+  }),
+  ...Object.fromEntries(Object.entries(details).map(([id, more]) => [`https://api.osv.dev/v1/vulns/${id}`, JSON.stringify({ id, ...more })])),
+});
+const rated = (severity) => ({ database_specific: { severity } });
+const pack = (name, version, ...had) => ({ kind: 'npm', name, version, had: had.map((v) => ({ kind: 'npm', name, version: v })) });
+
+test('a report of malice is something else than a known hole', async () => {
+  const { registry: reg } = osv({ 'evil 1.0.0': 'GHSA-1 MAL-2026-1', 'old 1.0.0': 'GHSA-2' });
+  assert.deepEqual((await reg.malicious([pack('fine', '1.0.0'), pack('old', '1.0.0'), pack('evil', '1.0.0')])).map((p) => p.name), ['evil']);
+});
+
+test('only a serious hole counts, and only one the project did not have', async () => {
+  const { asked, registry: reg } = osv(
+    { 'a 1.0.0': 'GHSA-1', 'a 1.0.1': 'GHSA-1 GHSA-2', 'b 1.0.0': 'GHSA-3', 'c 1.0.0': 'GHSA-3 GHSA-4', 'd 1.0.0': 'GHSA-1' },
+    { 'GHSA-1': rated('HIGH'), 'GHSA-2': rated('MODERATE'), 'GHSA-3': rated('LOW'), 'GHSA-4': rated('CRITICAL') },
+  );
+  const holes = async (...packages) => (await reg.newHoles(packages)).map((p) => `${p.name} ${p.hole}`);
+  assert.deepEqual(await holes(pack('a', '1.0.1', '1.0.0'), pack('b', '1.0.0'), pack('fine', '1.0.0')), []);
+  assert.ok(!asked.some((url) => url.endsWith('GHSA-1')), 'nobody has to look up a hole that was there before');
+  assert.deepEqual(await holes(pack('a', '1.0.1'), pack('c', '1.0.0', '0.9.0'), pack('d', '1.0.0')), ['a GHSA-1, high', 'c GHSA-4, critical', 'd GHSA-1, high']);
+});
+
+test('what the project had from elsewhere, or without a version, does not make a hole an old one', async () => {
+  const sent = [];
   const { registry: reg } = site({
-    'https://api.osv.dev/v1/querybatch': ({ body }) => JSON.stringify({
-      results: JSON.parse(body).queries.map((q) => (q.package.name === 'evil' ? { vulns: [{ id: 'GHSA-1' }, { id: 'MAL-2026-1' }] } : q.package.name === 'old' ? { vulns: [{ id: 'GHSA-2' }] } : {})),
-    }),
+    'https://api.osv.dev/v1/querybatch': ({ body }) => (sent.push(body), JSON.stringify({ results: JSON.parse(body).queries.map(() => ({ vulns: [{ id: 'GHSA-1' }] })) })),
+    'https://api.osv.dev/v1/vulns/GHSA-1': JSON.stringify({ id: 'GHSA-1', ...rated('HIGH') }),
   });
-  const p = (name) => ({ kind: 'npm', name, version: '1.0.0' });
-  assert.deepEqual((await reg.malicious([p('fine'), p('old'), p('evil')])).map((x) => x.name), ['evil']);
+  const had = [{ kind: 'npm', name: 'a', version: 'https://codeload.github.com/o/private/tar.gz/abc', outside: true }, { kind: 'npm', name: 'a' }];
+  assert.deepEqual((await reg.newHoles([{ ...pack('a', '1.0.1'), had }])).map((p) => p.hole), ['GHSA-1, high']);
+  assert.deepEqual(JSON.parse(sent[0]).queries.map((q) => q.version), ['1.0.1']);
+});
+
+test('a hole without a rating counts, unless its twin has one or it is only a remark', async () => {
+  const { registry: reg } = osv(
+    { 'twin 1.0.0': 'GHSA-1 RUSTSEC-1', 'alone 1.0.0': 'RUSTSEC-1', 'remark 1.0.0': 'RUSTSEC-2', 'unrated 1.0.0': 'RUSTSEC-3 X-3', 'strange 1.0.0': 'GHSA-9' },
+    {
+      'GHSA-1': rated('MODERATE'), 'RUSTSEC-1': { aliases: ['CVE-1', 'GHSA-1'], affected: [{ database_specific: {} }] },
+      'RUSTSEC-2': { affected: [{ database_specific: { informational: 'unmaintained' } }] }, 'RUSTSEC-3': { aliases: ['X-3'] }, 'X-3': { aliases: ['RUSTSEC-3'] },
+      // An answer in another form says nothing about how serious it is.
+      'GHSA-9': { id: undefined, message: 'moved' },
+    },
+  );
+  const found = await reg.newHoles(['twin', 'alone', 'remark', 'unrated', 'strange'].map((name) => pack(name, '1.0.0')));
+  assert.deepEqual(found.map((p) => `${p.name} ${p.hole}`), ['alone RUSTSEC-1, not rated', 'unrated RUSTSEC-3, not rated', 'strange GHSA-9, not rated']);
+});
+
+test('an answer that comes in parts is read to the end', async () => {
+  const parts = { '': { next_page_token: 'b' }, b: { vulns: [{ id: 'GHSA-1' }], next_page_token: 'c' }, c: { vulns: [{ id: 'MAL-1' }] } };
+  const { asked, registry: reg } = site({
+    'https://api.osv.dev/v1/querybatch': ({ body }) => JSON.stringify({ results: JSON.parse(body).queries.map((q) => (q.package.name === 'long' ? parts[q.page_token ?? ''] : {})) }),
+  });
+  assert.deepEqual((await reg.malicious([pack('long', '1.0.0'), pack('fine', '1.0.0')])).map((p) => p.name), ['long']);
+  assert.equal(asked.length, 3);
+});
+
+test('a list that cannot be read is an error, not an empty answer', async () => {
+  const { registry: reg } = osv({ 'a 1.0.0': 'GHSA-1' });
+  await assert.rejects(reg.newHoles([pack('a', '1.0.0')]), /api\.osv\.dev answered 404 for v1\/vulns\/GHSA-1/);
+  for (const what of ['malicious', 'newHoles']) await assert.rejects(site({}).registry[what]([pack('a', '1.0.0')]), /api\.osv\.dev answered 404/);
 });
