@@ -1,86 +1,85 @@
 # Architecture
 
-SecureCheck is a centralised, reusable GitHub Actions workflow that runs a multi-scanner security pipeline against a consumer repository and posts a single Discord embed summarising the result. It has no server, no database, and no long-running process. Every run is a fresh GitHub-hosted Ubuntu runner.
+For whoever changes SecureCheck. What it does for a user is in [HOW_IT_WORKS.md](HOW_IT_WORKS.md).
 
-## Tech stack
+There is no server and no stored state. Every run starts on a fresh GitHub runner, installs its tools, looks, reports and is gone.
 
-- GitHub Actions (`workflow_call` reusable workflow)
-- Node.js 20 (default, configurable via `node_version` input)
-- Python 3.11 (default, configurable via `python_version` input, used to run Semgrep)
-- Bash + `jq` for finding-count extraction
-- Scanners: `gitleaks` 8.24.3, `semgrep` (`auto` ruleset), `trivy` (via `aquasecurity/trivy-action`, SHA-pinned at 0.36.0)
-- `@anthropic-ai/sdk` `^0.128` for the optional Claude PR review (model `claude-sonnet-4-6`)
-- Discord incoming webhook for notifications
-
-## Components
-
-### Reusable workflow
-
-Path: `.github/workflows/scan.yml`
-
-Defines a single `scan` job triggered by `workflow_call`. It checks out the consumer repo at full depth (needed by gitleaks for history scanning) and additionally checks out SecureCheck itself into `.securecheck/` so the Node scripts are available without bundling them into the consumer repo.
-
-### Notifier
-
-Path: `scripts/notify.mjs`
-
-Reads scanner counts from environment variables, builds a Discord embed (title, description, severity colour, fields, links, footer), and POSTs it to `DISCORD_WEBHOOK_URL`. Severity colour rules live entirely here:
-
-- 0 findings: green (`0x2ecc71`)
-- gitleaks > 0: red (`0xe74c3c`)
-- total > 10: orange (`0xe67e22`)
-- otherwise: yellow (`0xf1c40f`)
-
-If the optional Claude step ran and produced critical or high severity findings, the notifier inlines the first five into a separate embed field, reading them from `/tmp/claude.json`.
-
-### Claude reviewer
-
-Path: `scripts/claude-review.mjs`
-
-Pull request only. Computes `git diff origin/<base>...HEAD`, truncates to 40 KB, and asks Claude Sonnet 4.6 to return a strict JSON array of security findings (`severity`, `file`, `line`, `title`, `why`). Output is written to stdout and captured to `/tmp/claude.json`. The script always exits 0: any failure (missing key, network error, malformed response) collapses to `[]` so the rest of the pipeline keeps running.
-
-## Data flow
-
-1. Consumer repo's caller workflow (`.github/workflows/security.yml`) invokes `wickitlab/SecureCheck/.github/workflows/scan.yml@v1` (or the composite action) with the two secrets mapped explicitly.
-2. `scan.yml` checks out the consumer repo (`fetch-depth: 0`) and SecureCheck (`path: .securecheck`).
-3. Sets up Node and Python.
-4. Runs gitleaks, Semgrep, and Trivy. Each scanner writes JSON to `/tmp/<scanner>.json`. Counts are extracted with `jq` and exported as step outputs.
-5. On `pull_request` events, if `ANTHROPIC_API_KEY` is set, runs `claude-review.mjs` which writes `/tmp/claude.json` and exports a count.
-6. `notify.mjs` reads all step outputs from env vars, builds the embed, and posts to Discord. Skipped silently when `DISCORD_WEBHOOK_URL` is unset.
-7. All four JSON reports are uploaded as the `security-reports` artifact (14-day retention, `if-no-files-found: ignore`).
-
-## Notification policy
-
-- Every run posts one embed when a webhook is configured, pushes and pull requests alike, including clean runs (green colour, zero counts), so reviewers see the bot ran.
-- There is no skip-on-clean logic: the Notify step runs whenever `discord-webhook` is non-empty. With no webhook, nothing is posted.
-
-## Inputs and secrets
-
-Inputs (workflow_call):
-
-- `node_version` (default `'20'`)
-- `python_version` (default `'3.11'`)
-
-Secrets (mapped from the consumer repo by the caller):
-
-- `DISCORD_WEBHOOK_URL` (required for notifications, optional for the workflow itself)
-- `ANTHROPIC_API_KEY` (optional, gates the Claude review step)
-
-## File map
+## The scan
 
 ```
-.github/workflows/scan.yml      Reusable workflow
-scripts/notify.mjs              Discord embed builder and poster
-scripts/claude-review.mjs       Claude PR diff reviewer
-package.json                    @anthropic-ai/sdk dep, type: module
-LICENSE                         AGPL v3
-COMMERCIAL.md                   Dual-license commercial terms
-README.md                       Install and usage docs
+caller's security.yml
+  -> scan.yml          checks out the caller, and SecureCheck at the version that was called
+     -> action.yml     the steps, each with only the secret it needs
+        1. scan.mjs      runs every check             -> work/results.json, reports/*
+        2. reader.mjs    the AI review, with a key    -> adds one check to work/results.json
+        3. report.mjs    decides what needs somebody  -> page, reports/summary.json, SARIF, outputs
+        4. discord.mjs   one message, or none
+        5. the last step turns the run red
 ```
 
-## Constraints and design choices
+`scan.yml` holds no logic. Somebody who uses `action.yml` in a job of their own gets the same scan.
 
-- No state between runs. Every artifact is produced from scratch from the checked-out tree.
-- All scanners run with `exit-code: 0` (or `|| true`) so a finding never fails the workflow. Severity gating is the consumer's choice, not enforced here.
-- The Claude script always exits 0 to guarantee the notifier still runs and the artifact still uploads.
-- The diff is truncated at 40,000 characters before sending to the Claude API, capping cost and token use per PR.
+No step stops the run. A step that dies leaves its check out of `results.json`, and `report.mjs` turns every missing one into "could not look", so a crash can never read as clean.
+
+### results.json
+
+```
+{ version, repo, isPublic, sha, event, full, range: { base, label } or { error }, at,
+  checks: [{ id, name, kind, state, count, findings, why, note, seconds }] }
+```
+
+`kind` is `security` or `quality`, `state` is `clean`, `found`, `blind` or `skipped`. A finding has `check`, `severity`, `rule`, `text`, `file`, `line`, and for a package also `name`, `version`, `fix`, `url` and, when it comes from GitHub's list, `alert`. The AI review adds `unread`, the files it did not read or not in full. Everything after the scan reads this file and nothing else.
+
+`isPublic` is null when nobody could say, and `report.mjs` treats that as public. `full` is true for a scheduled run and one started by hand. `range` is what counts as new in this run: `scan.mjs` works it out once, for the hints that are marked as new, the style check and the AI review.
+
+### Choices
+
+- **Two lanes.** Semgrep and Clippy keep every core busy, so they take turns while the light checks run beside them. Tools install in the background, and each check waits only for its own.
+- **Scanners run without secrets.** ESLint settings and Rust build scripts are code of the repository. `run.mjs` drops every environment variable whose name looks like a secret before it starts one.
+- **GitHub's alerts first, Trivy second.** The alert list covers more package managers and knows what was dismissed. Trivy reads the lock files in a pull request, and stands in when the list cannot be read. A lock file counts only when Trivy lists it as read, not because it is there.
+- **Rust is built with what the lock file asks for.** The system libraries are chosen from the crates in `Cargo.lock`. A Tauri app is compiled without its web page, helper programs and extra files, because it refuses to compile while they are missing and a lint needs none of them.
+- **The AI review sends the same start twice.** The second pass reuses the code from the cache, which costs a twentieth of reading it again. Both passes use one output format, because another format would empty the cache.
+- **A week goes by when a commit came in**, not by the date written in it. A commit can lie on a laptop for two weeks before it is pushed. GitHub keeps a list of the pushes to a branch, and the dates in the commits are only used when that list says nothing.
+- **The AI review has a list of what to leave out, not of languages to read.** A language nobody thought of would otherwise be passed over without a word. It also decides for itself what is text: one line in `.gitattributes` makes git treat any file as binary and show nothing of it.
+- **AI findings are uploaded per run.** Every run reads other changes, so an upload in the same category would close what an earlier run found.
+- **`scan.yml` has no permissions block.** A called workflow can only narrow what the caller gives, and asking for more stops the run before it starts.
+
+## The updates
+
+```
+caller's updates.yml, on a schedule, from the main branch
+  -> updates.yml       checks out SecureCheck, not the caller
+     -> updates.mjs    judges every open Dependabot pull request, merges, lists
+          locks.mjs    what a lock file pins, and what npm, crates.io and osv.dev say about it
+          versions.mjs how big a step is
+```
+
+- **Everything is read through the API.** No code from the repository or from a pull request is on the runner.
+- **The size of a step comes from the text GitHub signed**, not from the title or the description, which can be edited.
+- **What comes in is the difference between two lock files**, the one the update started from and the one it has now. That shows the packages deep down too, and the same version from another address. A file in a form that is not known counts as unread, not as empty.
+- **The merge names the commit that was checked.** If the branch moved in the meantime, GitHub refuses.
+- A pull request that could not be checked is left alone and turns the run red.
+
+## Versions
+
+| What | Where | How it is pinned |
+| --- | --- | --- |
+| Gitleaks, Trivy | `scripts/tools.mjs` | Version and SHA-256 of the release file |
+| Semgrep, Ruff, Lizard | `tools/requirements.in` and `.txt` | Every package with its hashes |
+| jscpd, Anthropic SDK | `package.json` and `package-lock.json` | Exact versions with integrity |
+| Actions | `action.yml` and the workflows | Commit SHA, with the version as a comment |
+
+Dependabot moves the last two. The first two are moved by hand. For the Python tools, change `requirements.in` and run this in `tools/`, with a date a week ago:
+
+```bash
+uv pip compile requirements.in --override overrides.txt -o requirements.txt --generate-hashes --only-binary :all: \
+  --python-version 3.13 --python-platform x86_64-manylinux_2_34 --exclude-newer <date>
+```
+
+`overrides.txt` holds a version that is newer than the one a scanner asks for, for when that one has a known hole.
+
+The scan's rules and lists are not pinned: Semgrep's rules, Trivy's database and GitHub's alerts are always today's.
+
+## Still here for v1
+
+`scan.yml@v1` takes its scripts from the main branch. `embed.mjs`, `notify.mjs` and `claude-review.mjs`, with their tests, stay until nobody calls `@v1` any more.

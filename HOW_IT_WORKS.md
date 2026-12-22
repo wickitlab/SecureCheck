@@ -1,118 +1,109 @@
 # How it works
 
-SecureCheck is a reusable GitHub Actions workflow you can drop into any repository to get a consistent multi-scanner security scan plus a single, severity-coloured Discord notification on every push and pull request.
+SecureCheck has two parts you can use on their own: the scan and the updates. This page explains what each one decides and why. To set them up, start with the [README](README.md).
 
-## What it does
+## The scan
 
-On every push to your default branch and every pull request against it:
+A scan takes one to two minutes, longer when it has to build a Rust project. It runs on every push and pull request, and once a week on everything.
 
-1. Checks out your code at full history depth.
-2. Runs three security scanners in parallel-ish steps: gitleaks, Semgrep, and Trivy.
-3. Optionally asks Claude Sonnet 4.6 to review the PR diff for exploitable issues.
-4. Tallies the findings, builds one Discord embed, and posts it.
-5. Uploads the raw JSON output of every scanner as a workflow artifact, kept for 14 days.
+### Four answers, not a number
 
-You configure it once per consumer repo with a small caller workflow and a webhook secret.
+Each check ends in one of four ways:
 
-## Key features
+| Answer | Meaning |
+| --- | --- |
+| Nothing found | It looked, and there was nothing |
+| Found | It looked, and there was something |
+| Could not look | It broke or was not allowed to. The reason is next to it |
+| Skipped | There is nothing for it here, such as the Rust check in a project without Rust |
 
-- **One reusable workflow, many repos.** Update scanners and rules in `wickitlab/SecureCheck` and every consumer picks up the change automatically.
-- **Three scanners covering different ground:**
-  - `gitleaks` for hardcoded secrets in the working tree and history.
-  - `Semgrep` (`auto` ruleset) for pattern-based static analysis.
-  - `Trivy` for dependency CVEs and IaC / configuration misconfigurations.
-- **Optional Claude review.** When you set `ANTHROPIC_API_KEY`, Claude reviews the PR diff and returns structured findings with severity, file, line, and a one-sentence exploit explanation. When the secret is missing, the step is skipped silently.
-- **Single Discord embed per run.** Title, description, severity colour, per-scanner counts, and links to the workflow run and pull request, all in one message.
-- **Severity-coloured embed:**
-  - Green when all scanners are clean.
-  - Yellow when there are findings but no gitleaks hit.
-  - Orange when total findings exceed 10.
-  - Red whenever gitleaks fires.
-- **High-severity Claude findings inlined.** When Claude flags critical or high issues, the first five appear directly in the embed.
-- **Pull-request heartbeat.** Every PR run posts an embed, even clean ones, so the reviewer can see the bot did its job.
-- **Raw reports archived.** Every run uploads `gitleaks.json`, `semgrep.json`, `trivy.json`, and (when run) `claude.json` as the `security-reports` artifact for 14 days.
+The third one is the reason for this design. A scanner that crashes also finds zero problems, and a report that says "0" for it is worse than no report.
 
-## Setup, end to end
+### What needs you, and what does not
 
-### 1. Add the caller workflow
+A message that comes every day is a message nobody reads. So there is a short list of things that turn the run red and send a message:
 
-Create `.github/workflows/security.yml` in the repo you want scanned:
+- **A key that looks real.** On every run, because a leaked key is found by others within minutes. Revoke it first, then clean up: it stays in the history.
+- **A security check that could not look.**
+- **A high or critical hole in a package, when there is a version that fixes it.** On the weekly run only, and one line per package with the version to go to.
+- **A high or critical finding of the AI review.**
 
-```yaml
-name: Security Scan
+The rest is on the page of the run. Hints about code and settings are there because one of them is sometimes right, but in our own repositories 260 of 266 were not, so they do not get to interrupt anybody.
 
-on:
-  push:
-    branches: [main]
-  pull_request:
+### Keys
 
-permissions:
-  contents: read
+Gitleaks reads every commit, so a key that was deleted again is found too. Random-looking text in a test file is listed as a guess. A key with a shape of its own (a Stripe key, a private key) counts everywhere, also in a test.
 
-jobs:
-  scan:
-    uses: wickitlab/SecureCheck/.github/workflows/scan.yml@v1
-    secrets:
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+When it is wrong, add the file or the pattern to `.gitleaks.toml`:
+
+```toml
+[extend]
+useDefault = true
+
+[allowlist]
+paths = [
+  # Public key of the map service, meant to be in the page.
+  '''web/config\.js''',
+]
 ```
 
-Pin `@v1` for the stable line. Mapping the two secrets explicitly (rather than `secrets: inherit`) passes only those two, and both are optional. The README shows the equivalent composite-action form, which is the recommended entry point.
+### Packages
 
-### 2. Add the Discord webhook secret
+GitHub already keeps a list of the holes in your packages, for every package manager and with what you dismissed. The scan reads that list. In a pull request it reads the lock files itself, because GitHub's list is about your main branch.
 
-In your consumer repo:
+Without a lock file nobody can say exactly which versions you use, so the report names the places where one is missing.
 
-```bash
-gh secret set DISCORD_WEBHOOK_URL --repo <owner>/<repo>
-```
+### The AI review
 
-Get the webhook URL from your Discord server: channel settings, Integrations, Webhooks, New Webhook, Copy Webhook URL.
+With an API key, Claude reads the code that changed and looks for what scanners cannot see, such as a page that shows one customer the data of another. It gets whole files with every changed line marked, or the parts around the changes when a file has more than 900 lines. It also gets what was taken out, the files that the changed ones import, and the ones that import them. It follows imports in TypeScript, JavaScript and Rust, and in Python when they look like `from .name`.
 
-### 3. (Optional) Enable Claude review
+- **Once a week.** The weekly run reads what came into the branch during the last 8 days, through a pull request or straight. It does the same when you start it by hand. It does not read on a push or in a pull request: that would leave out what comes in another way, and in a public repository it would show a hole to everybody before it is closed. The price for that is a few days: a hole is found after it went in.
+- **Two passes.** The first one looks for problems. The second gets the same code and the list, and has to try to prove each one wrong. Only what survives is reported.
+- **A limit.** One run reads up to four times 150,000 tokens, which is a very full week. A normal week costs a few cents, a full one about 2 dollars, and the price is in the log. When there is more than that, the report counts as "could not look" and names the first files that were not read. The whole list is in `summary.json` in the download.
+- **What it leaves out:** tests, generated files and lock files, documentation and styles, everything that is not text, and files made to hold keys. A change of more than 20,000 characters in a data file is not read either, and the report says so.
+- **In a public repository a finding stays open** in the Security tab until you close it. The next run reads other code, so it cannot tell whether you fixed something.
 
-```bash
-gh secret set ANTHROPIC_API_KEY --repo <owner>/<repo>
-```
+### Quality counts
 
-The Claude step only runs on pull requests and only when this secret is set. Pushes skip it to keep API spend down.
+Lint, formatting, complex functions, duplicated code and copyleft licences are counted and shown. They never turn a run red. If you want lint to block a merge, run it in your own tests, where the settings are yours.
 
-### 4. (Optional) Override defaults
+## The updates
 
-```yaml
-jobs:
-  scan:
-    uses: wickitlab/SecureCheck/.github/workflows/scan.yml@v1
-    secrets:
-      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-    with:
-      node_version: '22'
-      python_version: '3.12'
-```
+Dependabot opens the pull requests. Once a week SecureCheck goes through them and merges the ones that are safe.
 
-Defaults are Node 20 and Python 3.11.
+An update is merged when every line of this is true:
 
-## Reading a notification
+1. It comes from Dependabot, it is one commit, and GitHub signed it. Nobody added anything.
+2. Every package in it moves by a patch or a minor. Below 1.0.0 a minor counts as big, because that is how those projects use it.
+3. It only changes npm or Cargo files, including a lock file.
+4. Your tests passed on exactly this commit, in the last 14 days, and none of them was skipped. When you name the jobs that count, this is about those.
+5. Every version it brings, also the ones deep down, comes from the usual registry, is at least 7 days old, was not withdrawn and is not reported as malicious. For npm two more things count: no package starts to run a script when it is installed, and its makers do not advise against that version. What your project already lived with is no reason to stop.
+6. It still fits on the main branch.
 
-Each Discord embed has the same shape:
+Most malicious releases are found within days, which is what the 7 days are for. Two updates that change the same lock file were never tested together, so only one of them goes in per run. Security updates go first.
 
-- **Title:** `[<repo>] PR #<n>` for pull requests, or `[<repo>] push by <actor>` for pushes.
-- **Description:** the PR title, or the first line of the commit message.
-- **Scanners field:** `Gitleaks`, `Semgrep`, `Trivy`, and either `Claude: <n>` or `Claude: skipped`.
-- **Claude high-severity field:** present only when Claude found critical or high issues. Lists up to five with file, line, and a short title.
-- **Links field:** workflow run link, plus the PR link on PR runs.
-- **Footer:** `All clear` when zero findings, otherwise `<n> findings, review the run for details`.
+Everything else is listed on the page of the run with the reason, next to the packages that have a newer major version. An update that only has to wait says from which day it can go in.
 
-## When you want the full report
+It runs from your main branch, so a pull request cannot change the rules, and it never runs your code or the code of a package.
 
-The embed is a summary. For full context, open the workflow run in the consumer repo's Actions tab and download the `security-reports` artifact. It contains the raw JSON output from every scanner that ran (the Claude file is present only when the Claude step ran).
+### What it needs from your tests
+
+- They have to run for Dependabot's pull requests. Look for a condition like `github.actor != 'dependabot[bot]'`.
+- They have to say something. If your workflow only builds, an update that breaks the program at run time gets through.
+
+A merge made this way does not start workflows that run on a push, so it does not release or deploy anything by itself.
 
 ## When something does not work
 
-- **No Discord message.** Check that `DISCORD_WEBHOOK_URL` is set on the consumer repo (organisation-level secrets also work when mapped as in step 1). The Post step prints `DISCORD_WEBHOOK_URL not set; skipping notification` when missing.
-- **No Claude findings on a PR.** Check that `ANTHROPIC_API_KEY` is set and that the event is actually a pull request. The step is hard-skipped on push.
-- **Workflow failed.** Scanner failures alone do not fail the run; if the run is red, it is the workflow itself (network, install). Open the run logs.
-
-## License
-
-Dual-licensed under AGPL v3 (`LICENSE`) and a commercial license (`COMMERCIAL.md`). For closed-source or SaaS use without AGPL source-disclosure, email `support@wickitlab.com`.
+| What you see | What to do |
+| --- | --- |
+| Packages: could not look | Give the workflow `vulnerability-alerts: read`, and switch Dependabot alerts on |
+| Keys: only part of the history is checked out | You use the action in a job of your own. Give `actions/checkout` `fetch-depth: 0` |
+| Clippy: it does not build on Linux | The project needs Windows, or a library the runner does not have. The rest of the scan is not affected |
+| No Discord message | Nothing needed you. If something did, the log of the step says why it was not sent |
+| The AI review could not look | The reason is in the report. Most often the key is wrong, or its account has no credit left or reached its spending limit |
+| The AI review never reads | It reads on a scheduled run, or when you start one by hand. Give your workflow a weekly `schedule` |
+| An update says its tests never ran | They skip Dependabot's pull requests, see above |
+| The updates stop with "There is no workflow file" | Your tests are in a file with another name than `ci.yml`. Give it with the input `tests` |
+| An update says a lock file is written in a form that is not known here | npm 7 and newer, pnpm 9 and newer and Cargo are read. A file from an older version, or from a newer one than SecureCheck knows, is left to you |
+| Nothing ran this week | GitHub stops the schedule of a public repository after 60 days without a commit. Press "Enable workflow" on its Actions page |

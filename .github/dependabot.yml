@@ -1,27 +1,32 @@
 version: 2
 updates:
-  # Keep the actions referenced by the workflow and composite action current.
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: monthly
-    commit-message:
-      prefix: chore
-    groups:
-      github-actions-patch:
-        update-types: [patch]
-      github-actions-updates:
-        update-types: [minor, major]
-
-  # Keep the Node script dependencies (Anthropic SDK) current.
+  # The scan runs these. One pull request a month for everything small, which own-updates.yml merges
+  # when the tests pass. Security updates do not wait for the month or for the seven days.
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: chore
     groups:
-      npm-patch:
-        update-types: [patch]
-      npm-updates:
-        update-types: [minor, major]
+      npm-small:
+        update-types: [minor, patch]
+    # Listed by own-updates.yml instead, so they do not lie around as open pull requests.
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+
+  # Every action the workflows and the action itself use.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: quarterly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: ['*']

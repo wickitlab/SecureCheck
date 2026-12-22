@@ -1,14 +1,18 @@
 {
   "name": "securecheck",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
-  "description": "Scripts used by the SecureCheck reusable security-scan GitHub workflow.",
+  "description": "Scripts used by the SecureCheck action and its reusable workflows.",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test \"scripts/**/*.test.mjs\""
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.14.0"
+    "@anthropic-ai/sdk": "1.21.0",
+    "jscpd": "5.4.3"
   }
 }

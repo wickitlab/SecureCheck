@@ -4,16 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
   workflow_dispatch:
 
 permissions:
   contents: read
+  vulnerability-alerts: read
+  security-events: write
 
 jobs:
   scan:
-    # Dogfood: run SecureCheck's own reusable scan against this repo. This also acts
-    # as the regression guard for the scan workflow itself - if the pull_request
-    # checkout (or anything else in scan.yml) breaks again, this job goes red on the
-    # next PR instead of silently failing only in downstream consumer repos.
+    # SecureCheck scans itself, through the same workflow its users call. When a change breaks that
+    # workflow, this goes red here first and not in every repository that uses it.
     uses: ./.github/workflows/scan.yml
-    secrets: inherit
+    secrets:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

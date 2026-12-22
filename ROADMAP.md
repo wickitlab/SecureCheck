@@ -3,7 +3,7 @@
 **Status:** release: path to v1.0.0. **Last reviewed:** 2026-09-24.
 
 SecureCheck is a reusable GitHub Actions security pipeline (gitleaks, Semgrep,
-Trivy, optional Claude PR review) that consumer repos call from their own
+Trivy, optional AI review) that consumer repos call from their own
 `security.yml`. All the scanning and gating logic already runs in production
 across several private repos. "Done" for v1.0.0 means the remaining
 documentation and pinning gates are closed and a tagged, Marketplace-listed
@@ -28,20 +28,21 @@ release exists.
   pin `@v1` for stable or `@main` for latest, and the `v1.0.0`/`v1.0.1`/`v1.1.0`
   tag scheme. Done when: the policy is written down and CHANGELOG has an
   Unreleased section following it. (#43)
-- [ ] **Consumer smoke fixture**: a `tests/consumer-fixture/` with intentional
+- [x] **Consumer smoke fixture**: a `tests/consumer-fixture/` with intentional
   leaks/SAST hits/CVEs, run in this repo's own CI. Done when: `ci.yml` runs the
-  action against the fixture and the run is green.
+  action against the fixture and the run is green. Built by `test/smoke.mjs`,
+  so no key-shaped text is kept in the repository. (#7)
 - [ ] **Tag v1.0.0 and list on Marketplace (the maintainer)**: cut the tag, publish a
   GitHub release, and complete the Marketplace listing. Done when: `v1.0.0` is
   tagged, a GitHub release exists, and the Marketplace listing is live.
 
 ## Next
-- [ ] **Update consumer repos to pin `@v1.0.0`**: move private consumers off
-  branch/SHA references onto the tag. Done when: at least 5 consumer repos
-  reference `@v1.0.0`.
-- [ ] **Severity threshold gating**: add a "fail PR if critical findings" mode
+- [ ] **Update consumer repos to pin `@v2`**: move private consumers off
+  branch/SHA references and `@v1` onto the tag. Done when: at least 5 consumer
+  repos reference `@v2`.
+- [x] **Severity threshold gating**: add a "fail PR if critical findings" mode
   on top of the existing `fail-on` input. Done when: a new input controls this
-  and is documented.
+  and is documented. It became a new value of the same input, `fail-on: auto`. (#7)
 
 ## Later
 - Additional scanners (osv-scanner, kubesec for k8s manifests)
@@ -50,7 +51,12 @@ release exists.
 - Re-run knob to refresh a stale Trivy DB without bumping the workflow version
 
 ## Ideas
-(empty to start; threads add proposals here)
+- Run ESLint and Clippy as another user of the runner, so that code of the
+  scanned project can not reach the secrets of the job
+- A monthly job that proposes newer versions of Gitleaks, Trivy and the Python
+  scanners, which are moved by hand today
+- A first AI review of a whole repository. Today only changes are read
+- Python and NuGet updates in `updates.yml`, which lists them for a person today
 
 ## Done
 - [x] gitleaks, Semgrep `auto`, and Trivy CVE/IaC scanning wired into the
