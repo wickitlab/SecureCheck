@@ -1,8 +1,8 @@
 // What a lock file pins, and what the registries know about a version: when it came out, whether it
-// runs a script when it is installed, whether its makers took it back, and whether somebody reported it
-// as malicious.
+// runs a script when it is installed, whether its makers took it back, whether somebody reported it as
+// malicious, and its known holes.
 import { compareVersions } from './versions.mjs';
-import { ask } from './web.mjs';
+import { ask, each } from './web.mjs';
 
 const NPM = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json)$/;
 const PNPM = /(^|\/)pnpm-lock\.yaml$/;
@@ -68,7 +68,21 @@ export function crateIndexUrl(name) {
   return `https://index.crates.io/${[...folders, n].map((part) => encodeURIComponent(part)).join('/')}`;
 }
 
-const UNKNOWN = { published: null, withdrawn: '', deprecated: false, script: false };
+const UNKNOWN = { published: null, withdrawn: '', takenBack: false, script: false };
+
+/**
+ * The npm releases their makers took back: they advise against them and still stand behind another one of
+ * the same line, or only behind older ones. An old line, or a whole package, that nobody looks after any
+ * more carries the same mark in the registry, but there is nothing wrong with the release itself.
+ */
+export function takenBack(versions) {
+  const line = (v) => /^(?:0\.)?\d+/.exec(v)?.[0];
+  const good = Object.keys(versions).filter((v) => !versions[v].deprecated && !v.includes('-'));
+  const lines = new Set(good.map(line));
+  const newest = good.sort(compareVersions).at(-1);
+  return new Set(Object.keys(versions).filter((v) => versions[v].deprecated
+    && (lines.has(line(v)) || (newest && compareVersions(v, newest) > 0))));
+}
 
 export function registry(how = {}) {
   const get = async (url, options) => {
@@ -85,8 +99,9 @@ export function registry(how = {}) {
   // The document of a popular package is many megabytes, so only what is asked for is kept.
   const npm = (name) => once(`npm ${name}`, async () => {
     const { time = {}, versions = {} } = await (await get(npmUrl(name))).json();
-    return new Map(Object.entries(versions).map(([v, { scripts = {}, deprecated }]) => [v, {
-      ...UNKNOWN, published: time[v] ?? null, deprecated: Boolean(deprecated), script: Boolean(scripts.preinstall || scripts.install || scripts.postinstall),
+    const back = takenBack(versions);
+    return new Map(Object.entries(versions).map(([v, { scripts = {} }]) => [v, {
+      ...UNKNOWN, published: time[v] ?? null, takenBack: back.has(v), script: Boolean(scripts.preinstall || scripts.install || scripts.postinstall),
     }]));
   });
   const crate = (name) => once(`crate ${name}`, async () => {
@@ -94,11 +109,38 @@ export function registry(how = {}) {
     return new Map(lines.map((v) => [v.vers, { ...UNKNOWN, published: v.pubtime ?? null, withdrawn: v.yanked ? 'was withdrawn from crates.io' : '' }]));
   });
 
+  // The numbers of all reports in the open list at osv.dev, per version.
+  const reports = async (packages) => {
+    const key = (p) => `${p.kind} ${p.name}@${p.version}`;
+    const open = [...new Map(packages.map((p) => [key(p), { version: p.version, package: { name: p.name, ecosystem: p.kind === 'npm' ? 'npm' : 'crates.io' } }]))];
+    const ids = new Map(open.map(([k]) => [k, []]));
+    while (open.length) {
+      const part = open.splice(0, 500);
+      const { results } = await (await get('https://api.osv.dev/v1/querybatch', { method: 'POST', body: JSON.stringify({ queries: part.map(([, query]) => query) }) })).json();
+      part.forEach(([k, query], n) => {
+        const { vulns = [], next_page_token: next } = results[n];
+        ids.get(k).push(...vulns.map((v) => v.id));
+        // A long or slow answer comes in parts, and the first one can be empty.
+        if (next) open.push([k, { ...query, page_token: next }]);
+      });
+    }
+    return (p) => ids.get(key(p));
+  };
+  /** The first serious one of these holes. One that nobody rated counts as serious, to be careful. */
+  const serious = async (ids) => {
+    const holes = await each(ids, (id) => once(`hole ${id}`, async () => (await get(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`)).json()));
+    const rated = holes.filter((h) => h.database_specific?.severity).map((h) => h.id);
+    return holes.find(({ aliases = [], affected = [], database_specific: { severity } = {} }) => (severity
+      ? /^(high|critical)$/i.test(severity)
+      // RustSec rates nothing. GitHub's copy of the same report does, and it is one of these as well.
+      : !aliases.some((id) => rated.includes(id)) && !affected.some((a) => a.database_specific?.informational)))?.id;
+  };
+
   return {
     /**
-     * When a version came out (null when nobody says), whether it was withdrawn, whether its makers advise
-     * against it, and whether it runs a script when it is installed. The last two are known for npm only:
-     * crates.io does not say which crates run code while they are built.
+     * When a version came out (null when nobody says), whether it was withdrawn, whether its makers took it
+     * back without removing it, and whether it runs a script when it is installed. The last two are known
+     * for npm only: crates.io does not say which crates run code while they are built.
      */
     async facts({ kind, name, version }) {
       const known = (await (kind === 'npm' ? npm(name) : crate(name))).get(version);
@@ -111,18 +153,20 @@ export function registry(how = {}) {
       return stable.sort(compareVersions).at(-1);
     },
 
-    /** The ones somebody reported as malicious, from the open list at osv.dev. */
+    /** The ones somebody reported as malicious. */
     async malicious(packages) {
-      const found = [];
-      for (let i = 0; i < packages.length; i += 500) {
-        const part = packages.slice(i, i + 500);
-        const queries = part.map((p) => ({ version: p.version, package: { name: p.name, ecosystem: p.kind === 'npm' ? 'npm' : 'crates.io' } }));
-        const { results } = await (await get('https://api.osv.dev/v1/querybatch', { method: 'POST', body: JSON.stringify({ queries }) })).json();
-        part.forEach((p, n) => {
-          if (results[n]?.vulns?.some((v) => v.id.startsWith('MAL-'))) found.push(p);
-        });
-      }
-      return found;
+      const ids = await reports(packages);
+      return packages.filter((p) => ids(p).some((id) => id.startsWith('MAL-')));
+    },
+
+    /** The ones with a serious `hole` that is in none of the versions the project `had`. */
+    async newHoles(packages) {
+      const ids = await reports(packages.flatMap((p) => [p, ...p.had]));
+      const looked = await each(packages, async (p) => {
+        const known = p.had.flatMap((old) => ids(old));
+        return { ...p, hole: await serious(ids(p).filter((id) => !known.includes(id))) };
+      });
+      return looked.filter((p) => p.hole);
     },
   };
 }

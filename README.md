@@ -110,7 +110,7 @@ Releases are tagged `vX.Y.Z`: a patch for fixes, a minor for something new that 
 
 ### The updates
 
-- **Merged when all of this is true**: it comes from Dependabot and nobody added to it, every step is a patch or a minor, every version it brings is at least 7 days old and comes from the usual registry, none is reported as malicious or withdrawn, no npm package starts to run a script when it is installed, and your own tests passed on exactly that commit.
+- **Merged when all of this is true**: it comes from Dependabot and nobody added to it, every step is a patch or a minor, every version it brings is at least 7 days old and comes from the usual registry, none is withdrawn, reported as malicious or brings a serious hole you did not have, no npm package starts to run a script when it is installed, and your own tests passed on exactly that commit.
 - **Listed for you when not**, with the reason. So are packages with a newer major version, which Dependabot is told not to propose.
 - npm and Cargo are checked today. Updates of anything else are listed for you.
 

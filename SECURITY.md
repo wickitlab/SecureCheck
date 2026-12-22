@@ -29,7 +29,7 @@ A pull request from a fork gets no secrets from GitHub, so it is scanned without
 | GitHub | Findings for the Security tab, the reports of the run |
 | Semgrep | The address of the repository and usage data, to pick the rules. Not your code |
 | Trivy's database, npm, PyPI, crates.io, GitHub releases | Requests for downloads |
-| npm, crates.io, osv.dev (updates) | Names and versions of the packages an update brings |
+| npm, crates.io, osv.dev (updates) | Names and versions of the packages an update brings or replaces |
 | Anthropic, only with a key | The code that changed, with the files around it, as it is |
 | Discord, only with an address | The short list of what needs you |
 
