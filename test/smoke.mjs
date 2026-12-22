@@ -6,24 +6,26 @@
 // The keys are made up here and put together from pieces, so this file holds nothing that looks like one.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomInt } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-const random = (length, from = LETTERS) => Array.from({ length }, () => from[randomInt(from.length)]).join('');
+// The same in every run. Gitleaks passes over a text that happens to hold a common word or no digit, and
+// with a new one each time that made this fail once in 60 runs.
+const made = (name, length, from = LETTERS) => [...createHash('shake256', { outputLength: length }).update(name).digest()].map((n) => from[n % from.length]).join('');
 
 function files() {
-  const branches = Array.from({ length: 16 }, (_, i) => `  if (n === ${i}) return '${random(3)}';`).join('\n');
+  const branches = Array.from({ length: 16 }, (_, i) => `  if (n === ${i}) return '${made(`branch ${i}`, 3)}';`).join('\n');
   const twice = Array.from({ length: 14 }, (_, i) => `  total += row.amount${i} * row.rate${i} - row.discount${i};`).join('\n');
   return {
     // Three keys that look real, one of them only left in the history (see below).
-    'config/live.js': `export const stripe = '${['sk', 'live', random(24)].join('_')}';\n`,
-    'config/notify.js': `export const hook = '${['https://discord.com/api', 'webhooks', random(18, '123456789'), random(68)].join('/')}';\n`,
+    'config/live.js': `export const stripe = '${['sk', 'live', made('live', 24)].join('_')}';\n`,
+    'config/notify.js': `export const hook = '${['https://discord.com/api', 'webhooks', made('channel', 18, '123456789'), made('webhook', 68)].join('/')}';\n`,
     // A guess: a test needs something that looks like a key.
-    'test/helpers.js': `export const apiKey = '${random(32)}';\n`,
+    'test/helpers.js': `export const apiKey = '${made('guess', 32)}';\n`,
     // One the owner looked at and accepted.
-    'docs/example.js': `export const stripe = '${['sk', 'live', random(24)].join('_')}';\n`,
+    'docs/example.js': `export const stripe = '${['sk', 'live', made('accepted', 24)].join('_')}';\n`,
     '.gitleaks.toml': "[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''docs/example\\.js''']\n",
 
     'package.json': JSON.stringify({ name: 'known', private: true, type: 'module', dependencies: { lodash: '4.17.20' }, devDependencies: { eslint: '10.16.0' } }),
@@ -61,7 +63,7 @@ function make() {
   git('init', '-q', '-b', 'main');
   // The scan's own folder is not part of the repository, exactly as when somebody uses it.
   write('.git/info/exclude', '.securecheck\n');
-  write('old.js', `export const token = '${['ghp', random(36)].join('_')}';\n`);
+  write('old.js', `export const token = '${['ghp', made('removed', 36)].join('_')}';\n`);
   git('add', '.');
   git('commit', '-qm', 'first');
   rmSync('old.js');
