@@ -8,9 +8,9 @@ The scan was rebuilt after measuring it on 31 repositories: 304 alarms about key
 
 ### Changed
 
-- **A run can go red now.** With the new default `fail-on: auto` it does when something needs you: a key that looks real, a security check that could not look, a serious finding of the AI review, or, on a scheduled run, a serious hole in a package that has a fix. `fail-on: none` keeps it green.
+- **A run can go red now.** With the new default `fail-on: auto` it does when something needs you: a key that looks real, a security check that could not look, a serious finding of the AI review, or, on a scheduled run and on one started by hand, a serious hole in a package that has a fix. `fail-on: none` keeps it green.
 - **Discord gets a message only when something needs you**, instead of one per run.
-- The AI review reads whole files and what surrounds them instead of the first 40,000 characters of a diff, and checks its own findings in a second pass. It reads once a week what came in, instead of every pull request.
+- The AI review reads the changed files with what surrounds them instead of the first 40,000 characters of a diff, and checks its own findings in a second pass. It reads once a week what came in, instead of every pull request.
 - Holes in packages come from GitHub's Dependabot alerts. Lock files are read with Trivy in a pull request, or when the alerts cannot be read.
 - `scan.yml` calls the action, so both give the same result, and it takes the scripts from the version you call instead of from the main branch.
 - Scanner findings go to the Security tab only when asked for (`upload-sarif: true`). The findings of the AI review go there by themselves in a public repository.
@@ -24,6 +24,7 @@ The scan was rebuilt after measuring it on 31 repositories: 304 alarms about key
 - New or old, for hints about code and settings.
 - Rules for keys of Discord and Supabase.
 - `report-name`, for a run that scans more than once.
+- What Ruff, Clippy, Lizard and jscpd found is in the download as well.
 - A whole scan of a repository with known problems in the tests of SecureCheck itself.
 
 ### Fixed

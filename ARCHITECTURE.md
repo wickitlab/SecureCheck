@@ -10,7 +10,7 @@ There is no server and no stored state. Every run starts on a fresh GitHub runne
 caller's security.yml
   -> scan.yml          checks out the caller, and SecureCheck at the version that was called
      -> action.yml     the steps, each with only the secret it needs
-        1. scan.mjs      runs every check             -> work/results.json, reports/*.json
+        1. scan.mjs      runs every check             -> work/results.json, reports/*
         2. reader.mjs    the AI review, with a key    -> adds one check to work/results.json
         3. report.mjs    decides what needs somebody  -> page, reports/summary.json, SARIF, outputs
         4. discord.mjs   one message, or none
@@ -28,7 +28,7 @@ No step stops the run. A step that dies leaves its check out of `results.json`, 
   checks: [{ id, name, kind, state, count, findings, why, note, seconds }] }
 ```
 
-`kind` is `security` or `quality`, `state` is `clean`, `found`, `blind` or `skipped`. A finding has `check`, `severity`, `rule`, `text`, `file`, `line`, and for a package also `name`, `version`, `fix` and `url`. Everything after the scan reads this file and nothing else.
+`kind` is `security` or `quality`, `state` is `clean`, `found`, `blind` or `skipped`. A finding has `check`, `severity`, `rule`, `text`, `file`, `line`, and for a package also `name`, `version`, `fix`, `url` and, when it comes from GitHub's list, `alert`. The AI review adds `unread`, the files it did not read or not in full. Everything after the scan reads this file and nothing else.
 
 `isPublic` is null when nobody could say, and `report.mjs` treats that as public. `full` is true for a scheduled run and one started by hand. `range` is what counts as new in this run: `scan.mjs` works it out once, for the hints that are marked as new, the style check and the AI review.
 
@@ -36,11 +36,12 @@ No step stops the run. A step that dies leaves its check out of `results.json`, 
 
 - **Two lanes.** Semgrep and Clippy keep every core busy, so they take turns while the light checks run beside them. Tools install in the background, and each check waits only for its own.
 - **Scanners run without secrets.** ESLint settings and Rust build scripts are code of the repository. `run.mjs` drops every environment variable whose name looks like a secret before it starts one.
-- **GitHub's alerts first, Trivy second.** The alert list covers more package managers and knows what was dismissed. Trivy reads the lock files in a pull request, and stands in when the list cannot be read.
+- **GitHub's alerts first, Trivy second.** The alert list covers more package managers and knows what was dismissed. Trivy reads the lock files in a pull request, and stands in when the list cannot be read. A lock file counts only when Trivy lists it as read, not because it is there.
 - **Rust is built with what the lock file asks for.** The system libraries are chosen from the crates in `Cargo.lock`. A Tauri app is compiled without its web page, helper programs and extra files, because it refuses to compile while they are missing and a lint needs none of them.
 - **The AI review sends the same start twice.** The second pass reuses the code from the cache, which costs a twentieth of reading it again. Both passes use one output format, because another format would empty the cache.
 - **A week goes by when a commit came in**, not by the date written in it. A commit can lie on a laptop for two weeks before it is pushed. GitHub keeps a list of the pushes to a branch, and the dates in the commits are only used when that list says nothing.
-- **AI findings are uploaded per commit.** Every run reads other changes, so an upload in the same category would close what an earlier run found.
+- **The AI review has a list of what to leave out, not of languages to read.** A language nobody thought of would otherwise be passed over without a word. It also decides for itself what is text: one line in `.gitattributes` makes git treat any file as binary and show nothing of it.
+- **AI findings are uploaded per run.** Every run reads other changes, so an upload in the same category would close what an earlier run found.
 - **`scan.yml` has no permissions block.** A called workflow can only narrow what the caller gives, and asking for more stops the run before it starts.
 
 ## The updates

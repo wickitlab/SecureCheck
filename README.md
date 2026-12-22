@@ -103,10 +103,10 @@ Releases are tagged `vX.Y.Z`: a patch for fixes, a minor for something new that 
 | AI review | On the weekly run: the code that came in, with the files around it | For a high or critical finding |
 | Quality counts | Lint, formatting, complex functions, duplicated code, copyleft licences | Never, they are counts |
 
-- **It says when it could not look.** A scanner that crashed, a list it was not allowed to read or packages without a lock file show up as "could not look" with the reason, never as zero. For keys, packages, code, settings and the AI review that raises the alarm too. In a pull request, packages without a lock file are only noted: the next run on the main branch checks them.
+- **It says when it could not look.** A scanner that crashed or a list it was not allowed to read shows up as "could not look" with the reason, never as zero. For keys, packages, code, settings and the AI review that raises the alarm too. Packages without a lock file are named, because nobody can say exactly which versions those are.
 - **New or old.** Code and settings hints say whether the line changed in this pull request, this push or this week.
 - **The AI review reads once a week** what came in during the last 8 days, with or without a pull request. A second pass tries to prove every finding wrong and drops what does not hold. Each run has a limit and prints what it cost, a few cents in a normal week.
-- **Public repositories stay discreet.** Holes in packages and AI findings appear as a number on the public pages. The details go to the Security tab and to Discord.
+- **Public repositories stay discreet.** Holes in packages and AI findings appear as a number on the public pages. The details are in the Security tab, which only people with write access can open, and in the Discord message. For packages that takes Dependabot alerts.
 
 ### The updates
 
@@ -141,7 +141,7 @@ Releases are tagged `vX.Y.Z`: a patch for fixes, a minor for something new that 
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `tests` | `ci.yml` | The workflow that tests your pull requests |
+| `tests` | `ci.yml` | File name of the workflow that tests your pull requests |
 | `jobs` | empty | Jobs of it that must have passed, separated by commas. `test` also stands for `test (22)` and `test (24)`. Empty: all of them, and none skipped |
 | `trial` | `false` | Only say what would be merged |
 
@@ -151,7 +151,7 @@ It needs `contents: write`, `pull-requests: read` and `actions: read`.
 
 - **A quiet run** is green, sends nothing and says "nothing needs you" on its page.
 - **A run that needs you** is red, marks the line where it can, and sends one Discord message with what to do. With `fail-on: none` it stays green and still sends the message.
-- **The report** is on the page of the run. The download next to it has the full output of each scanner, for 14 days.
+- **The report** is on the page of the run. The download next to it has every finding of every scanner, for 14 days. In a public repository the holes in packages are left out of it.
 
 ### Accepting a finding
 
@@ -205,9 +205,10 @@ The unit tests give each part made-up scanner output and a stand-in for GitHub a
 
 SecureCheck runs inside other repositories, so what it can touch is written down in [SECURITY.md](SECURITY.md). In short:
 
-- The scan can read and nothing else. Only the updates workflow can write, and it runs none of your code.
+- The scan cannot change your code, your pull requests or your issues. The one thing it may write is findings in the Security tab.
+- Only the updates workflow can change your repository, and it runs none of your code.
 - Each secret is given to the one step that needs it. Scanners run without any.
-- Every download is pinned: actions by commit, programs and packages by checksum.
+- Actions are pinned by commit, the scanners and SecureCheck's own packages by checksum. What is not pinned is listed under [known limits](SECURITY.md#known-limits).
 - With the AI review on, the code that came in and the files around it are sent to Anthropic.
 
 Report vulnerabilities by email to support@wickitlab.com, not through a public issue.

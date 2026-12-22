@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
@@ -27,6 +27,13 @@ function files() {
     '.gitleaks.toml': "[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''docs/example\\.js''']\n",
 
     'package.json': JSON.stringify({ name: 'known', private: true, type: 'module', dependencies: { lodash: '4.17.20' }, devDependencies: { eslint: '10.16.0' } }),
+    // Lock files under their less usual names.
+    'requirements-dev.txt': 'jinja2==2.10\n',
+    'legacy/package.json': JSON.stringify({ name: 'legacy', private: true, dependencies: { minimist: '0.0.8' } }),
+    'legacy/npm-shrinkwrap.json': JSON.stringify({
+      name: 'legacy', lockfileVersion: 3, requires: true,
+      packages: { '': { name: 'legacy', dependencies: { minimist: '0.0.8' } }, 'node_modules/minimist': { version: '0.0.8', resolved: 'https://registry.npmjs.org/minimist/-/minimist-0.0.8.tgz' } },
+    }),
     'eslint.config.js': "export default [{ rules: { 'no-unused-vars': 'error' } }];\n",
     Dockerfile: 'FROM node:24\nCOPY . .\nCMD ["node", "src/first.js"]\n',
     'src/unused.js': 'const never = 1;\n',
@@ -63,6 +70,7 @@ function make() {
 }
 
 const COUNTS = { eslint: 1, ruff: 2, rust: 2, csharp: 1, complexity: 1, duplicates: 1 };
+const DOWNLOAD = 'complexity.txt dotnet-format.json eslint.json gitleaks.json jscpd-report.json ruff-format.txt ruff.json rust.txt semgrep.json summary.json';
 
 function check() {
   const temp = process.env.RUNNER_TEMP;
@@ -81,10 +89,16 @@ function check() {
   expect('the made-up one in a test is only a guess', String(keys('low')) === 'test/helpers.js', keys('low'));
   const lodash = of('packages').findings.filter((f) => f.name === 'lodash' && f.severity === 'high' && f.fix);
   expect('the hole in lodash, with the version that fixes it', lodash.length > 0, of('packages').findings);
+  for (const [name, file] of [['jinja2', 'requirements-dev.txt'], ['minimist', 'legacy/npm-shrinkwrap.json']]) {
+    expect(`the hole in ${name}, from ${file}`, of('packages').findings.some((f) => f.name === name && f.file === file), of('packages').note);
+  }
   expect('the container that runs as root', of('settings').findings.some((f) => f.file === 'Dockerfile'), of('settings').findings);
   expect('the shell command built from a name', of('code').findings.some((f) => f.file === 'tool/run.py'), of('code').findings);
   for (const [id, count] of Object.entries(COUNTS)) expect(`${of(id).name}: ${count}`, of(id).count === count, [of(id).count, of(id).note]);
-  expect('a public page does not name the hole', !shown.includes('lodash'), 'lodash is in summary.json');
+  const named = ['lodash', 'jinja2', 'minimist'].filter((name) => shown.includes(name));
+  expect('a public page does not name the holes', !named.length, named);
+  const kept = readdirSync(join(temp, 'securecheck')).sort().join(' ');
+  expect('the download has what every scanner said, except for the holes', kept === DOWNLOAD, kept);
   assert.deepEqual(wrong, []);
 }
 

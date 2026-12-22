@@ -9,7 +9,7 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { added, isLock, readLock, registry } from './locks.mjs';
-import { isGeneratedPath, isTestPath } from './parse.mjs';
+import { isGeneratedPath, isSidePath } from './parse.mjs';
 import { compareVersions, stepSize } from './versions.mjs';
 import { each, github } from './web.mjs';
 
@@ -100,13 +100,13 @@ export async function versionsProblem(incoming, { registry: reg, now }) {
   const reported = await reg.malicious(incoming);
   if (reported.length) return yours(`${list(reported.map(label))} is reported as malicious`);
   const facts = await each(incoming, async (p) => ({
-    ...p, ...(await reg.facts(p)), had: await Promise.all(p.had.map((version) => reg.facts({ ...p, version }))),
+    ...p, ...(await reg.facts(p)), had: await Promise.all(p.had.map(async (old) => ({ ...old, ...(await reg.facts(old)) }))),
   }));
   const withdrawn = facts.find((p) => p.withdrawn);
   if (withdrawn) return yours(`${label(withdrawn)} ${withdrawn.withdrawn}`);
   // What the project already lived with is no news: a script it ran before, a line nobody looks after any more.
   const news = (key) => facts.filter((p) => p[key] && !p.had.some((old) => old[key]));
-  const scripts = news('script');
+  const scripts = [...news('script'), ...news('packedScript')];
   if (scripts.length) return yours(`${list(scripts.map(label))} brings a script that runs when it is installed`);
   const against = news('deprecated');
   if (against.length) return yours(`the makers of ${list(against.map(label))} advise against using it`);
@@ -189,10 +189,11 @@ export function commitTitle({ title, number }) {
   return `(chore) ${text[0].toLowerCase()}${text.slice(1)} (#${number})`;
 }
 
-async function merge(item, ctx, method) {
+async function merge(item, ctx, { method, trial }) {
   const pr = await mergeable(item.number, ctx);
   if (pr.mergeable === null) return waits('GitHub does not say yet whether it can be merged');
   if (!pr.mergeable) return yours('it no longer fits on the main branch, comment "@dependabot rebase" on it');
+  if (trial) return { outcome: 'ready', why: '' };
   try {
     // The commit that was checked, and no other: when the branch moved in the meantime this fails.
     await ctx.gh.put(`/repos/${ctx.repo}/pulls/${item.number}/merge`, { merge_method: method, sha: item.head, commit_title: commitTitle(item), commit_message: '' });
@@ -209,6 +210,9 @@ async function merge(item, ctx, method) {
 export async function run(ctx) {
   const { gh, repo } = ctx;
   const about = await gh.get(`/repos/${repo}`);
+  await gh.get(`/repos/${repo}/actions/workflows/${encodeURIComponent(ctx.tests)}`).catch((err) => {
+    throw err.status === 404 ? new Error(`There is no workflow file "${ctx.tests}" here. Name the one that tests a pull request with the input "tests".`) : err;
+  });
   const base = about.default_branch;
   // Started from another branch, the rules in that file are not the ones that were agreed on.
   const trial = ctx.trial || ctx.ref !== `refs/heads/${base}`;
@@ -226,7 +230,7 @@ export async function run(ctx) {
   for (const item of items.filter((i) => i.outcome === 'ready').sort((a, b) => b.security - a.security)) {
     const other = item.locks.map((l) => taken.get(l)).find(Boolean);
     if (other) Object.assign(item, waits(`#${other} changes the same lock file and goes first`));
-    else if (!trial) Object.assign(item, await merge(item, ctx, method));
+    else Object.assign(item, await merge(item, ctx, { method, trial }));
     if (['merged', 'ready'].includes(item.outcome)) for (const l of item.locks) taken.set(l, item.number);
   }
   return { base, items };
@@ -268,7 +272,7 @@ export function directPackages(path, text) {
 /** Newer versions that are a big step away. Dependabot is told not to propose those. */
 export async function biggerJumps({ gh, repo, registry: reg }, base) {
   const { tree } = await gh.get(`/repos/${repo}/git/trees/${encodeURIComponent(base)}?recursive=1`);
-  const paths = tree.map((f) => f.path).filter((p) => /(^|\/)(package\.json|Cargo\.toml)$/.test(p) && !isGeneratedPath(p) && !isTestPath(p));
+  const paths = tree.map((f) => f.path).filter((p) => /(^|\/)(package\.json|Cargo\.toml)$/.test(p) && !isGeneratedPath(p) && !isSidePath(p));
   const here = new Map();
   for (const p of (await each(paths, async (path) => directPackages(path, await gh.file(`/repos/${repo}/contents/${encode(path)}?ref=${encodeURIComponent(base)}`)))).flat()) {
     const key = `${p.kind} ${p.name}`;
@@ -323,4 +327,10 @@ async function main() {
   if (items.some((i) => i.outcome === 'broken')) process.exitCode = 1;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  // Waited for, so a request that never gets an answer ends in an error and not in a quiet green run.
+  await main().catch((err) => {
+    console.log(`::error::${err.message.replace(/%/g, '%25').replace(/\r?\n/g, '%0A')}`);
+    process.exitCode = 1;
+  });
+}

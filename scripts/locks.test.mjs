@@ -57,12 +57,12 @@ snapshots:
   assert.deepEqual(pins(lock), ['npm @s/b@2.0.0', 'npm a@1.0.0', 'npm c@https://codeload.github.com/x/c/tar.gz/abc !']);
 });
 
-test('pnpm: a file in two parts is read to its end, the older form too, an unknown one not at all', () => {
+test('pnpm: a file in two parts is read to its end, one in another form not at all', () => {
   const document = (version, ...packages) => `lockfileVersion: ${version}\n\npackages:\n\n${packages.map((p) => `  ${p}:\n    resolution: {integrity: sha512-x}\n\n`).join('')}snapshots:\n\n  x@1.0.0: {}\n`;
   const read = (...documents) => pins(readLock('pnpm-lock.yaml', documents.join('---\n')));
   assert.deepEqual(read('', document("'9.0'", 'pnpm@12.0.1'), document("'9.0'", 'a@1.0.0', "'@s/b@2.0.0'")), ['npm pnpm@12.0.1', 'npm a@1.0.0', 'npm @s/b@2.0.0']);
-  assert.deepEqual(read(document("'6.0'", '/a@1.0.0', '/@s/b@2.0.0(c@1.0.0)')), ['npm a@1.0.0', 'npm @s/b@2.0.0']);
-  for (const other of [document('5.4', '/a/1.0.0'), document("'13.0'", 'a@1.0.0'), '{"lockfileVersion":"13.0"}']) assert.deepEqual(read(other), []);
+  // Before version 9 a package from elsewhere stood under a name of its own, and would not be seen here.
+  for (const other of [document("'6.0'", '/a@1.0.0', "'@codeload.github.com/x/c/tar.gz/abc'"), document('5.4', '/a/1.0.0'), document("'13.0'", 'a@1.0.0'), '{"lockfileVersion":"13.0"}']) assert.deepEqual(read(other), []);
   assert.deepEqual(read(document("'9.0'", 'a@1.0.0'), document("'13.0'", 'b@1.0.0')), []);
 });
 
@@ -74,7 +74,15 @@ test("Cargo: crates.io, a git source, and the project's own crate", () => {
 test('what an update adds, with the versions the project had before', () => {
   const before = readLock('package-lock.json', npm({ 'node_modules/a': from('a', '1.0.0'), 'node_modules/b/node_modules/a': from('a', '0.9.0'), 'node_modules/b': from('b', '1.0.0') }));
   const after = readLock('package-lock.json', npm({ 'node_modules/a': from('a', '1.1.0'), 'node_modules/b': from('b', '1.0.0'), 'node_modules/c': from('c', '3.0.0') }));
-  assert.deepEqual(added(before, after).map((p) => [p.name, p.version, p.had]), [['a', '1.1.0', ['1.0.0', '0.9.0']], ['c', '3.0.0', []]]);
+  assert.deepEqual(added(before, after).map((p) => [p.name, p.version, p.had.map((old) => old.version)]), [['a', '1.1.0', ['1.0.0', '0.9.0']], ['c', '3.0.0', []]]);
+});
+
+test('npm: a script in a package that comes inside another one is news of its own', () => {
+  const inside = (more) => readLock('package-lock.json', npm({ 'node_modules/a/node_modules/b': { version: '1.0.0', inBundle: true, ...more } }));
+  assert.deepEqual(added(inside(), inside({ hasInstallScript: true })).map((p) => [p.name, p.packedScript, p.had.map((old) => old.packedScript)]), [['b', true, [false]]]);
+  // The registry says so for a package of its own.
+  const [own] = readLock('package-lock.json', npm({ 'node_modules/c': { ...from('c', '1.0.0'), hasInstallScript: true } })).values();
+  assert.equal(own.packedScript, false);
 });
 
 test('a version that was there already counts as new when it comes from somewhere else', () => {

@@ -74,6 +74,7 @@ async function decide(pulls, { ctx = {}, repo = {}, registry = {} } = {}) {
       sha: i === p.extra ? p.sha : 'other', author: { login: p.author }, committer: { login: p.committer }, commit: { message: p.message, verification: { verified: p.verified } },
     }))],
     [/\/pulls\/(\d+)\/files$/, (p) => p.files.map(([filename, status = 'modified']) => ({ filename, status }))],
+    [/\/actions\/workflows\/ci\.yml$/, () => ({ id: 1 })],
     [/\/actions\/workflows\/ci\.yml\/runs$/, (_, url) => {
       const p = all.find((x) => x.sha === url.searchParams.get('head_sha'));
       return { workflow_runs: p.test ? [{ id: p.number, ...p.test }] : [] };
@@ -186,6 +187,19 @@ test('an install script and a warning by its makers count when they are new', as
   for (const what of ['script', 'deprecated']) assert.equal((await one({}, facts(what, '1.0.0', '1.0.1'))).outcome, 'merged');
 });
 
+test('a script in a package that comes inside another one counts as well', async () => {
+  const withInside = (version, inside, script) => {
+    const { packages } = JSON.parse(lock(version));
+    return JSON.stringify({ packages: { ...packages, 'node_modules/a/node_modules/b': { version: inside, inBundle: true, ...(script && { hasInstallScript: true }) } } });
+  };
+  assert.match((await one({ before: withInside('1.0.0', '2.0.0'), after: withInside('1.0.1', '2.0.0', true) })).why, /^b 2\.0\.0 brings a script that runs when it is installed/);
+  assert.equal((await one({ before: withInside('1.0.0', '2.0.0', true), after: withInside('1.0.1', '2.0.1', true) })).outcome, 'merged');
+});
+
+test('a file name that does not exist stops the run and says how to name the right one', async () => {
+  await assert.rejects(decide([{}], { ctx: { tests: 'tests.yml' } }), /^Error: There is no workflow file "tests\.yml" here\. Name the one that tests a pull request with the input "tests"\.$/);
+});
+
 test('a job that is skipped on purpose is fine when the ones that count are named', async () => {
   const jobs = [['test', 'success'], ['release', 'skipped']];
   assert.equal((await one({ jobs }, { ctx: { jobs: ['test'] } })).outcome, 'merged');
@@ -220,6 +234,11 @@ test('a failed merge does not hold up the next one', async () => {
 test('a merge whose answer got lost is a merge, and is not asked for twice', async () => {
   const { items, merges } = await decide([{ lost: true }, {}]);
   assert.deepEqual([items.map((i) => i.outcome), merges.map((m) => m.number)], [['merged', 'waits'], [1]]);
+});
+
+test('a trial run looks as closely as a real one', async () => {
+  const { outcome, why } = await one({ mergeable: [false] }, { ctx: { trial: true } });
+  assert.deepEqual([outcome, /no longer fits/.test(why)], ['yours', true]);
 });
 
 test('nothing is merged in a trial run, or when it was not started from the main branch', async () => {

@@ -59,6 +59,9 @@ function readReport(ctx, file) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+/** Keeps what a scanner printed, for the download. */
+const keep = (ctx, file, said) => writeFileSync(join(ctx.reports, file), said);
+
 const text = (ctx, file) => {
   try {
     return readFileSync(join(ctx.root, file), 'utf8');
@@ -129,27 +132,36 @@ async function code(ctx) {
 const MANAGERS = [
   { name: 'npm', used: /(^|\/)package\.json$/, inside: /"(dev|optional|peer)?dependencies"\s*:\s*\{\s*"/i, lock: /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock)$/ },
   { name: 'NuGet', used: /\.(cs|fs|vb)proj$/, inside: /<PackageReference/, lock: /(^|\/)(packages\.lock\.json|packages\.config|[^/]*Packages\.props)$/ },
-  { name: 'Cargo', used: /(^|\/)Cargo\.toml$/, inside: /^\[(.*\.)?dependencies/m, lock: /(^|\/)Cargo\.lock$/ },
-  { name: 'Python', used: /(^|\/)(requirements[^/]*\.(txt|in)|pyproject\.toml|Pipfile)$/, inside: /^\s*["']?[A-Za-z0-9][\w.-]*(\[.*\])?\s*[=<>~!]=|dependencies/m, lock: /(^|\/)(requirements[^/]*\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|pylock\.toml)$/ },
+  { name: 'Cargo', used: /(^|\/)Cargo\.toml$/, inside: /^\[(.*[.-])?dependencies/m, lock: /(^|\/)Cargo\.lock$/ },
+  { name: 'Python', used: /(^|\/)(requirements[^/]*\.(txt|in)|pyproject\.toml|Pipfile)$/, inside: /^\s*[A-Za-z0-9][\w.-]*(\[.*\])?\s*([=<>~!]=|[<>;@#]|$)|dependencies|^\[(dev-)?packages\]/m, lock: /(^|\/)(requirements[^/]*\.txt|poetry\.lock|uv\.lock|Pipfile\.lock|pylock\.toml)$/ },
   { name: 'pub', used: /(^|\/)pubspec\.yaml$/, inside: /^dependencies:/m, lock: /(^|\/)pubspec\.lock$/ },
   { name: 'Go', used: /(^|\/)go\.mod$/, inside: /require/, lock: /(^|\/)go\.mod$/ },
 ];
 
 const folder = (file) => file.slice(0, file.lastIndexOf('/') + 1);
+const isRequirements = (file) => /(^|\/)requirements[^/]*\.txt$/.test(file);
+
+/** A requirements.txt says what is installed only when it names the exact version of everything. */
+function isExact(requirements) {
+  const lines = requirements.split('\n').filter((l) => /^\s*[A-Za-z0-9]/.test(l));
+  return lines.length > 0 && lines.every((l) => /^[^#;]*==/.test(l));
+}
 
 /**
- * Which package managers this repository uses, and where it does so without a lock file. A lock file
- * counts for its own folder and the ones below it. A requirements.txt is one when it names exact versions.
+ * Which package managers this repository uses, and where it does so without a lock file that was read. A
+ * lock file counts for its own folder and the ones below it, a requirements.txt for itself and for what
+ * it can be made from.
  */
-export function packagesHere(files, read) {
+export function packagesHere(files, read, wasRead = () => true) {
   const used = [];
   const unlocked = [];
   for (const m of MANAGERS) {
-    const places = files.filter((f) => m.used.test(f) && !parse.isGeneratedPath(f) && !parse.isTestPath(f) && m.inside.test(read(f))).map(folder);
+    const places = files.filter((f) => m.used.test(f) && !parse.isGeneratedPath(f) && !parse.isSidePath(f) && m.inside.test(read(f)));
     if (!places.length) continue;
     used.push(m.name);
-    const locks = files.filter((f) => m.lock.test(f) && (!/requirements[^/]*$/.test(f) || /^[^#\n]*==/m.test(read(f)))).map(folder);
-    const open = [...new Set(places.filter((p) => !locks.some((l) => p.startsWith(l))))];
+    const locks = files.filter((f) => m.lock.test(f) && wasRead(f) && (!isRequirements(f) || isExact(read(f))));
+    const covers = (lock, place) => folder(place).startsWith(folder(lock)) && (!isRequirements(lock) || lock === place || !isRequirements(place));
+    const open = [...new Set(places.filter((p) => !locks.some((l) => covers(l, p))).map(folder))];
     if (open.length) unlocked.push(locks.length ? `${m.name} in ${open[0] || 'the root'}${open.length > 1 ? ` and ${open.length - 1} more` : ''}` : m.name);
   }
   return { used, unlocked };
@@ -170,30 +182,37 @@ export async function readAlerts({ repo, token, github: gh }) {
  * only for the default branch. In a pull request the lock files themselves are read, with Trivy.
  */
 export function packagesResult({ alerts, trivy, here: { used, unlocked } }) {
-  if (alerts && !alerts.error) return looked('packages', alerts.findings, { note: "GitHub's alert list" });
+  const without = unlocked.join(' and ');
+  if (alerts && !alerts.error) {
+    return looked('packages', alerts.findings, { note: `GitHub's alert list${without && `. Without a lock file it knows only part of what is installed: ${without}`}` });
+  }
   const missing = alerts && `GitHub's alert list is not readable (${alerts.error})`;
   if (trivy.error) return blind('packages', [trivy.error, missing].filter(Boolean).join('; '));
   if (!used.length && !trivy.lists.length) return skipped('packages', 'no packages');
-  const without = unlocked.join(' and ');
-  const unread = without ? `no lock file for ${without}` : trivy.lists.length ? '' : 'Trivy could not read the lock files';
+  const unread = without && `no lock file that can be read for ${without}`;
   if (unread && missing) return blind('packages', `${unread}, and ${missing}`, { count: trivy.packages.length, findings: trivy.packages });
   const rest = unread && `${unread}, so only a scan of the default branch can check that`;
   if (!trivy.lists.length) return skipped('packages', rest);
   return looked('packages', trivy.packages, { note: `lock files, read with Trivy${rest && `. There is ${rest}`}` });
 }
 
+// Trivy looks for requirements.txt and package-lock.json. These are the same kinds of file under other names.
+const ALSO_LOCKS = ['pip:requirements[^/]*\\.txt$', 'npm:npm-shrinkwrap\\.json$'].flatMap((p) => ['--file-patterns', p]);
+
 async function packages(ctx) {
   const [alerts, trivy] = await Promise.all([
     ctx.event === 'pull_request' ? null : readAlerts(ctx),
     scanner(ctx, 'trivy', ['fs', '--quiet', '--format', 'json', '--output', join(ctx.reports, 'trivy.json'),
-      '--scanners', 'vuln,misconfig,license', '--include-dev-deps', '--skip-dirs', '.securecheck',
+      '--scanners', 'vuln,misconfig,license', '--include-dev-deps', ...ALSO_LOCKS, '--skip-dirs', '.securecheck',
       '--cache-dir', join(ctx.work, 'trivy-cache'), '.'], { minutes: 8, tries: 2 })
       .then(() => parse.parseTrivy(readReport(ctx, 'trivy.json')))
       .catch((err) => ({ error: err.message, settings: [] })),
   ]);
   ctx.settings.push(...trivy.settings);
+  // GitHub reads more kinds of lock file than Trivy, so there every one of them counts.
+  const wasRead = alerts && !alerts.error ? undefined : (f) => trivy.lists?.includes(f);
   return [
-    packagesResult({ alerts, trivy, here: packagesHere(ctx.files, (f) => text(ctx, f)) }),
+    packagesResult({ alerts, trivy, here: packagesHere(ctx.files, (f) => text(ctx, f), wasRead) }),
     trivy.error ? blind('licences', trivy.error) : looked('licences', trivy.licences),
   ];
 }
@@ -224,14 +243,22 @@ async function eslint(ctx) {
   const { install, lint } = eslintCommands(ctx.files, JSON.parse(text(ctx, 'package.json')));
   await scanner(ctx, install[0], install.slice(1), { minutes: 8 });
   // 1 means it found something, 2 means it crashed.
-  await scanner(ctx, lint[0], [...lint.slice(1), join(ctx.reports, 'eslint.json')], { minutes: 8, ok: [0, 1] });
-  return [counted('eslint', parse.parseEslint(readReport(ctx, 'eslint.json')))];
+  await scanner(ctx, lint[0], [...lint.slice(1), join(ctx.work, 'eslint.json')], { minutes: 8, ok: [0, 1] });
+  // It copies whole source files into its report. The findings are enough.
+  const files = readReport({ reports: ctx.work }, 'eslint.json');
+  const count = parse.parseEslint(files);
+  keep(ctx, 'eslint.json', JSON.stringify(files.filter((f) => f.messages.length).map(({ filePath, messages }) => ({ filePath, messages })), null, 1));
+  return [counted('eslint', count)];
 }
 
 async function ruff(ctx) {
   if (!ctx.files.some((f) => f.endsWith('.py'))) return [skipped('ruff', 'no Python')];
-  const lint = JSON.parse((await scanner(ctx, 'ruff', ['check', '--no-cache', '--output-format', 'json', '--exit-zero', '.'])).stdout);
-  const format = parse.parseRuffFormat(await scanner(ctx, 'ruff', ['format', '--no-cache', '--check', '.'], { ok: [0, 1] }));
+  const { stdout } = await scanner(ctx, 'ruff', ['check', '--no-cache', '--output-format', 'json', '--exit-zero', '.']);
+  const lint = JSON.parse(stdout);
+  keep(ctx, 'ruff.json', stdout);
+  const tidy = await scanner(ctx, 'ruff', ['format', '--no-cache', '--check', '.'], { ok: [0, 1] });
+  const format = parse.parseRuffFormat(tidy);
+  keep(ctx, 'ruff-format.txt', tidy.stdout);
   return [counted('ruff', lint.length + format, { note: `${lint.length} lint, ${format} files to format` })];
 }
 
@@ -266,6 +293,7 @@ async function rust(ctx) {
   if (!dirs.length) return [skipped('rust', 'no Rust')];
   let lints = 0;
   let unformatted = 0;
+  const said = [];
   for (const dir of dirs) {
     const cwd = join(ctx.root, dir);
     const tidy = await ctx.run('cargo', ['fmt', '--all', '--check'], { cwd });
@@ -281,10 +309,12 @@ async function rust(ctx) {
     const done = await ctx.run('cargo', ['clippy', '--workspace', '--all-targets', '--keep-going', '--message-format', 'json', ...(lock ? ['--locked'] : [])],
       { cwd, minutes: 15, env: { CARGO_TARGET_DIR: join(ctx.work, 'cargo'), TAURI_CONFIG } });
     if (done.failed) throw new Error(done.failed);
-    const { count, broken } = parse.parseClippy(done);
+    const { count, broken, messages } = parse.parseClippy(done);
     if (broken) throw new Error(`it does not build on Linux: ${broken}`);
     lints += count;
+    said.push(...messages, tidy.stdout);
   }
+  keep(ctx, 'rust.txt', said.join('\n'));
   return [counted('rust', lints + unformatted, { note: `${lints} lints, ${unformatted} files to format` })];
 }
 
@@ -306,6 +336,7 @@ async function complexity(ctx) {
   writeFileSync(list, `${files.join('\n')}\n`);
   const { stdout } = await scanner(ctx, 'lizard', ['-C', String(COMPLEX), '-w', '-i', '-1', '-f', list]);
   const found = parse.parseLizard(stdout);
+  keep(ctx, 'complexity.txt', stdout);
   const top = found.slice(0, 10).map((f) => ({ check: 'complexity', severity: 'low', rule: `${f.ccn} paths`, text: f.name, file: f.file, line: f.line }));
   return [counted('complexity', found.length, { note: `functions with more than ${COMPLEX} paths`, findings: top })];
 }
@@ -313,10 +344,9 @@ async function complexity(ctx) {
 async function duplicates(ctx) {
   if (!ctx.files.some((f) => SOURCE_FILE.test(f) && !parse.isGeneratedPath(f))) return [skipped('duplicates', 'no source files')];
   const ignore = ['.securecheck', '.cache', 'node_modules', 'dist', 'build', 'target', 'bin', 'obj', 'vendor', 'coverage'].map((d) => `**/${d}/**`);
-  const out = join(ctx.work, 'jscpd');
-  await scanner(ctx, 'jscpd', ['--silent', '--min-tokens', '70', '--reporters', 'json', '--output', out,
+  await scanner(ctx, 'jscpd', ['--silent', '--min-tokens', '70', '--reporters', 'json', '--output', ctx.reports,
     '--ignore', [...ignore, '**/*.lock', '**/*.min.*', '**/*.svg'].join(','), '.']);
-  const { blocks, lines } = parse.parseJscpd(JSON.parse(readFileSync(join(out, 'jscpd-report.json'), 'utf8')));
+  const { blocks, lines } = parse.parseJscpd(readReport(ctx, 'jscpd-report.json'));
   return [counted('duplicates', blocks, { note: `${lines} lines` })];
 }
 

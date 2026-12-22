@@ -32,7 +32,7 @@ function stream(findings, { stop = 'end_turn', text = JSON.stringify({ findings 
 const refuse = (status, message) => ({ status, type: 'application/json', body: JSON.stringify({ type: 'error', error: { type: 'x', message } }) });
 
 /** A repository with one commit from long ago and one from today, and the first of them to compare with. */
-function repository(t, files) {
+function repository(t, files, before) {
   const dir = mkdtempSync(join(tmpdir(), 'reader-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, 'repo');
@@ -42,7 +42,8 @@ function repository(t, files) {
   const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: root, encoding: 'utf8' });
   const commit = (all) => {
     for (const [file, text] of Object.entries(all)) {
-      if (typeof text !== 'string') symlinkSync(text.link, join(root, file));
+      if (text === null) rmSync(join(root, file));
+      else if (typeof text.link === 'string') symlinkSync(text.link, join(root, file));
       else writeFileSync(join(root, file), text);
     }
     git('add', '.');
@@ -50,13 +51,13 @@ function repository(t, files) {
     return git('rev-parse', 'HEAD').trim();
   };
   git('init', '-q', '-b', 'main');
-  const base = commit({ 'README.md': 'x\n' });
+  const base = commit({ 'README.md': 'x\n', ...before });
   commit(files);
   return { root, work, base };
 }
 
-async function review(t, answers, { files = { 'src/app.js': 'const a = 1;\nremove(id);\n' }, results = {}, tokens = () => 1000 } = {}) {
-  const { root, work, base } = repository(t, files);
+async function review(t, answers, { files = { 'src/app.js': 'const a = 1;\nremove(id);\n' }, before = {}, results = {}, tokens = () => 1000 } = {}) {
+  const { root, work, base } = repository(t, files, before);
   writeFileSync(join(work, 'results.json'), JSON.stringify({ full: true, range: { base }, checks: [], ...results }));
   const asked = [];
   const server = createServer((req, res) => {
@@ -168,7 +169,48 @@ test('what was not read is said, and what was found before that is kept', async 
   ]);
   assert.deepEqual([much.check.state, much.check.count, much.check.findings[0].file], ['blind', 1, 'src/f0.js']);
   assert.equal(much.check.why, 'too much for one run. Not read: src/f4.js, src/f5.js');
+  assert.deepEqual(much.check.unread, ['src/f4.js', 'src/f5.js']);
   assert.deepEqual([broken.check.state, broken.check.count, broken.check.why], ['blind', 1, 'the API account has reached its spending limit']);
+});
+
+const sent = (asked) => asked.map((a) => a.messages[0].content[0].text).join('');
+
+test('a file that was deleted, moved, or that git takes for binary is read as well', async (t) => {
+  const guard = 'export function guard(user) {\n  if (!user.admin) throw new Error();\n  return user;\n}\n';
+  const { check, asked } = await review(t, [stream([])], {
+    before: { 'src/login.js': 'requireLogin();\n', 'src/guard.js': guard, 'src/old.ps1': 'Remove-Everything\n' },
+    files: {
+      'src/login.js': null, 'src/guard.js': null, 'src/unused.js': guard, 'src/old.ps1': null,
+      '.gitattributes': '*.js -diff\n',
+      'src/hidden.js': 'eval(input);\n',
+      'src/deploy.ps1': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Invoke-Expression $args[0]\r\n', 'utf16le')]),
+      'src/odd.py': 'print(1) # \0\nrun(input())\n',
+      'src/photo.dat': Buffer.from(Array.from({ length: 5000 }, (_, i) => (i * 7919) % 256)),
+      'src/clip.ts': Buffer.from(Array.from({ length: 5000 }, (_, i) => (i * 7919) % 256)),
+    },
+  });
+  const text = sent(asked);
+  assert.match(text, /<file path="src\/login\.js" gone="yes">\n0 - requireLogin\(\);\n<\/file>/);
+  assert.match(text, /<file path="src\/unused\.js" was="src\/guard\.js">\n1   export function guard/);
+  assert.match(text, /<file path="src\/hidden\.js">\n1 \+ eval\(input\);/);
+  assert.match(text, /<file path="src\/deploy\.ps1">\n1 \+ Invoke-Expression \$args\[0\]\n/);
+  assert.match(text, /^2 \+ run\(input\(\)\)$/m);
+  assert.match(text, /<file path="src\/old\.ps1" gone="yes">/);
+  assert.ok(!text.includes('photo.dat') && !text.includes('clip.ts'));
+  assert.equal(check.state, 'clean');
+  assert.match(check.note, /^6 changed files and 0 around them, \$0\.00\. Not read, or not all of it: src\/clip\.ts$/);
+  assert.deepEqual(check.unread, ['src/clip.ts']);
+});
+
+test('what surrounds a change makes room for the change', async (t) => {
+  // On its own the file fits just so. With the one it imports it does not.
+  const { check, asked } = await review(t, [stream([])], {
+    before: { 'src/lib.js': `export const a = 1;\n${'// words\n'.repeat(2000)}` },
+    files: { 'src/big.js': `import { a } from './lib.js';\n${'use(a);\n'.repeat(28_000)}` },
+    tokens: (body) => Math.round(JSON.parse(body).messages[0].content.length / 2.98),
+  });
+  assert.deepEqual([check.state, asked.length], ['clean', 1]);
+  assert.match(check.note, /^1 changed files and 0 around them/);
 });
 
 test('a link that leads out of the repository is not followed', async (t) => {

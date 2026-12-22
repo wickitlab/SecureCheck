@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -35,7 +35,7 @@ function context(t, { files = { 'a.js': 'let a;\n' }, answers = {}, tools = {}, 
       calls.push([cmd, ...args]);
       const answer = [all[cmd]].flat()[Math.min(calls.filter((c) => c[0] === cmd).length - 1, [all[cmd]].flat().length - 1)];
       if (!answer) return { code: null, stdout: '', stderr: '', failed: `${cmd} is not installed here` };
-      const out = args[args.findIndex((a) => ['--output', '--report-path'].includes(a)) + 1];
+      const out = args[args.findIndex((a) => ['--output', '--report-path', '--output-file'].includes(a)) + 1];
       if (answer.report && out) {
         const path = answer.file ? join(out, answer.file) : out;
         mkdirSync(dirname(path), { recursive: true });
@@ -106,18 +106,19 @@ test('packages: who is asked, and when nobody could answer', () => {
   const open = { used: ['npm', 'NuGet'], unlocked: ['NuGet'] };
   const say = (x) => { const r = scan.packagesResult({ alerts, trivy, here, ...x }); return [r.state, r.count, r.note || r.why]; };
   assert.deepEqual(say({}), ['found', 1, "GitHub's alert list"]);
+  assert.deepEqual(say({ here: open }), ['found', 1, "GitHub's alert list. Without a lock file it knows only part of what is installed: NuGet"]);
   assert.deepEqual(say({ trivy: { error: 'no database' } }), ['found', 1, "GitHub's alert list"]);
   // A pull request does not use the list, so it never fails over it.
   assert.deepEqual(say({ alerts: null }), ['clean', 0, 'lock files, read with Trivy']);
-  assert.deepEqual(say({ alerts: null, here: open }), ['clean', 0, 'lock files, read with Trivy. There is no lock file for NuGet, so only a scan of the default branch can check that']);
+  assert.deepEqual(say({ alerts: null, here: open }), ['clean', 0, 'lock files, read with Trivy. There is no lock file that can be read for NuGet, so only a scan of the default branch can check that']);
   assert.deepEqual(say({ alerts: off }), ['clean', 0, 'lock files, read with Trivy']);
-  assert.deepEqual(say({ alerts: off, here: open }), ['blind', 0, "no lock file for NuGet, and GitHub's alert list is not readable (Dependabot alerts are switched off)"]);
+  assert.deepEqual(say({ alerts: off, here: open }), ['blind', 0, "no lock file that can be read for NuGet, and GitHub's alert list is not readable (Dependabot alerts are switched off)"]);
   assert.equal(say({ alerts: off, trivy: { error: 'no database' } })[0], 'blind');
   assert.deepEqual(say({ alerts: null, trivy: { error: 'no database' } }), ['blind', 0, 'no database']);
   // Nothing found because nothing was read is not the same as nothing found.
-  assert.deepEqual(say({ alerts: null, trivy: nothingRead, here: open }), ['skipped', 0, 'no lock file for NuGet, so only a scan of the default branch can check that']);
-  assert.deepEqual(say({ alerts: null, trivy: nothingRead }), ['skipped', 0, 'Trivy could not read the lock files, so only a scan of the default branch can check that']);
-  assert.equal(say({ alerts: off, trivy: nothingRead })[0], 'blind');
+  const unread = { used: ['npm'], unlocked: ['npm'] };
+  assert.deepEqual(say({ alerts: null, trivy: nothingRead, here: unread }), ['skipped', 0, 'no lock file that can be read for npm, so only a scan of the default branch can check that']);
+  assert.equal(say({ alerts: off, trivy: nothingRead, here: unread })[0], 'blind');
   assert.deepEqual(say({ alerts: off, trivy: nothingRead, here: { used: [], unlocked: [] } }), ['skipped', 0, 'no packages']);
 });
 
@@ -133,8 +134,58 @@ test('packages without a lock file are noticed, folder by folder', () => {
   assert.deepEqual(look({ 'web/package-lock.json': '{}', 'package.json': npm, 'api/package.json': npm }).unlocked, ['npm in the root and 1 more']);
   assert.deepEqual(look({ 'a/a.csproj': nuget, 'a/packages.lock.json': '{}', 'Directory.Packages.props': '<x/>', 'b/b.csproj': nuget }).unlocked, []);
   // "flask" or "flask>=2" does not say which version is installed.
-  assert.deepEqual(look({ 'requirements.txt': 'flask>=2.0\n' }).unlocked, ['Python']);
-  assert.deepEqual(look({ 'tests/fixture/package.json': npm, 'node_modules/x/package.json': npm }).used, []);
+  for (const line of ['flask', 'flask>=2.0', 'flask<3', 'flask[async]>=2  # web', 'my-tool @ https://example.com/a.whl']) {
+    assert.deepEqual(look({ 'requirements.txt': `# what it needs\n${line}\n` }), { used: ['Python'], unlocked: ['Python'] }, line);
+  }
+  assert.deepEqual(look({ Pipfile: '[packages]\nflask = "*"\n' }).unlocked, ['Python']);
+  assert.deepEqual(look({ 'requirements.txt': '# nothing yet\n', 'pyproject.toml': '[tool.ruff]\nline-length = 100\nselect = ["F401"]\n' }).used, []);
+  // One line without a version is enough, and what one file pins says nothing about another.
+  assert.deepEqual(look({ 'requirements.txt': 'a==1\nb\n' }).unlocked, ['Python']);
+  assert.deepEqual(look({ 'requirements.txt': 'a==1\n', 'requirements-dev.txt': 'pytest\n' }).unlocked, ['Python in the root']);
+  assert.deepEqual(look({ 'requirements.txt': '-r base.txt\na==1 \\\n    --hash=sha256:0\n', 'requirements.in': 'a\n', 'pyproject.toml': 'dependencies = ["a"]\n' }).unlocked, []);
+  assert.deepEqual(look({ 'requirements-dev.txt': 'pytest\n', 'uv.lock': 'version = 1\n' }).unlocked, []);
+  for (const kind of ['dependencies', 'dev-dependencies', 'build-dependencies', 'workspace.dependencies', "target.'cfg(windows)'.dependencies", 'dependencies.serde']) {
+    assert.deepEqual(look({ 'Cargo.toml': `[package]\nname = "x"\n\n[${kind}]\na = "1"\n` }).unlocked, ['Cargo'], kind);
+  }
+  assert.deepEqual(look({ 'tests/fixture/package.json': npm, 'node_modules/x/package.json': npm, 'examples/package.json': npm }).used, []);
+});
+
+test('packages: only a lock file that was read counts, also under its less usual names', async (t) => {
+  const npm = '{"dependencies": {\n "a": "1"}}';
+  const ctx = context(t, {
+    files: { 'web/package.json': npm, 'web/package-lock.json': '{}', 'api/package.json': npm, 'api/npm-shrinkwrap.json': '{}' },
+    answers: { trivy: { report: { SchemaVersion: 2, Results: [{ Target: 'web/package-lock.json', Class: 'lang-pkgs', Type: 'npm' }] } } },
+  });
+  ctx.event = 'pull_request';
+  const { state, note } = find(await scan.runAll(ctx), 'packages');
+  assert.deepEqual([state, note], ['clean', 'lock files, read with Trivy. There is no lock file that can be read for npm in api/, so only a scan of the default branch can check that']);
+  const args = ctx.calls.find(([name]) => name === 'trivy');
+  const patterns = args.filter((_, i) => args[i - 1] === '--file-patterns').map((p) => p.split(':'));
+  assert.deepEqual(patterns.map(([kind]) => kind), ['pip', 'npm']);
+  const taken = (file) => patterns.filter(([, pattern]) => new RegExp(pattern).test(file)).map(([kind]) => kind);
+  assert.deepEqual([taken('requirements-dev.txt'), taken('api/npm-shrinkwrap.json'), taken('requirements.in'), taken('notes.txt')], [['pip'], ['npm'], [], []]);
+});
+
+test('what the linters say is kept for the download, without the source files ESLint copies along', async (t) => {
+  const files = { 'package.json': '{}', 'eslint.config.js': '', 'a.py': 'x=1\n', 'Cargo.toml': '[package]\n', 'src/main.rs': 'fn main() {}\n' };
+  const report = [{ filePath: 'a.js', messages: [{ ruleId: 'no-eval', line: 1 }], source: 'the whole file' }, { filePath: 'b.js', messages: [], source: 'the whole file' }];
+  const lint = JSON.stringify({ reason: 'compiler-message', message: { level: 'warning', message: 'needless', rendered: 'warning: needless', code: { code: 'clippy::x' }, spans: [{ is_primary: true, file_name: 'src/main.rs', line_start: 1 }] } });
+  const ctx = context(t, {
+    files,
+    answers: { npm: {}, npx: { report }, ruff: [{ stdout: '[{"code":"F401"}]' }, { code: 1, stdout: '1 file would be reformatted\n' }], cargo: [{}, { stdout: lint }] },
+  });
+  const results = await scan.runAll(ctx);
+  assert.deepEqual(['eslint', 'ruff', 'rust'].map((id) => find(results, id).count), [1, 2, 1]);
+  const kept = (name) => readFileSync(join(ctx.reports, name), 'utf8');
+  assert.deepEqual(readdirSync(ctx.reports).sort(), ['complexity.txt', 'eslint.json', 'gitleaks.json', 'jscpd-report.json', 'ruff-format.txt', 'ruff.json', 'rust.txt', 'semgrep.json', 'trivy.json']);
+  assert.ok(kept('eslint.json').includes('no-eval') && !kept('eslint.json').includes('the whole file') && !kept('eslint.json').includes('b.js'));
+  assert.match(kept('rust.txt'), /^warning: needless/);
+
+  const crashed = context(t, { files, answers: { npm: {}, npx: { code: 2, stderr: 'a plugin is missing', report } } });
+  assert.equal(find(await scan.runAll(crashed), 'eslint').state, 'blind');
+  assert.ok(!readdirSync(crashed.reports).includes('eslint.json'));
+  const silent = context(t, { files, answers: { npm: {}, npx: {} } });
+  assert.equal(find(await scan.runAll(silent), 'eslint').why, 'eslint.json was never written');
 });
 
 test('what a scanner says stays on one line of the log', () => {

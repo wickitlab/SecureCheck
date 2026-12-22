@@ -11,14 +11,14 @@ SecureCheck runs inside other people's repositories. This page says what it can 
 
 The permissions are written in your own workflow, so you can see and narrow them. The scan never writes to your code, your pull requests or your issues.
 
-The two parts are separate jobs on purpose. The scan runs code of your repository (ESLint settings, Rust build scripts), so it must not be able to write. The updates job can write, so it runs no code but SecureCheck's own.
+The two parts are separate jobs on purpose. The scan runs code of your repository (ESLint settings, Rust build scripts), so it must not be able to change anything there. The one thing it may write is findings in the Security tab. The updates job can write, so it runs no code but SecureCheck's own.
 
 ## Secrets
 
 - `DISCORD_WEBHOOK_URL` is given to the message step only, `ANTHROPIC_API_KEY` to the AI review step only. Neither is written to a file, a log or an output, and an error from Discord never repeats the address.
 - Scanners are started without any environment variable whose name looks like a secret.
 - The checkout leaves no token behind (`persist-credentials: false`). In a job of your own, set that yourself.
-- Gitleaks masks what it finds, so the reports do not hold the key. They do say where it is.
+- Gitleaks masks what it finds, so its report says where a key is and not what it is. The other scanners can quote a line of your code as it stands there.
 
 A pull request from a fork gets no secrets from GitHub, so it is scanned without the message. The AI review does not read pull requests at all. It reads what came into the branch the weekly run is on, whoever it came from.
 
@@ -33,11 +33,11 @@ A pull request from a fork gets no secrets from GitHub, so it is scanned without
 | Anthropic, only with a key | The code that changed, with the files around it, as it is |
 | Discord, only with an address | The short list of what needs you |
 
-If your code must not leave GitHub, do not set `ANTHROPIC_API_KEY`. The AI review follows no links and opens no submodules, so nothing from outside the repository is sent.
+If your code must not leave GitHub, do not set `ANTHROPIC_API_KEY`. The AI review follows no links and opens no submodules, so nothing from outside the repository is sent. Files made to hold keys (`.env`, `.pem` and the like) are not sent either.
 
 ## Public repositories
 
-The logs, pages and downloads of a public repository are public. Holes in packages and AI findings appear there as a number only, and the details go to the Security tab and Discord. A pull request does not show them either, not even with `upload-sarif`. Keys are named with their place, because they are already public and need a hurry. Hints from Semgrep and Trivy's settings checks are listed in full: anyone can run the same free tools on public code.
+The logs, pages and downloads of a public repository are public. Holes in packages and AI findings appear there as a number only. The details of an AI finding are in the Security tab, those of a package under Dependabot alerts, and both in the Discord message. A pull request does not show them either, not even with `upload-sarif`. Keys are named with their place, because they are already public and need a hurry. Hints from Semgrep and Trivy's settings checks are listed in full: anyone can run the same free tools on public code.
 
 ## What an attacker could try
 
@@ -50,7 +50,7 @@ The logs, pages and downloads of a public repository are public. Holes in packag
 ## Known limits
 
 - ESLint plugins and Rust build scripts of your project run in the same job as the two secrets, when they are set. They are not handed over, but a malicious package that runs there could still find them. Use an API key made for this alone, with a spending limit.
-- Semgrep's rules and Trivy's database are downloaded fresh on every run and are not pinned.
+- Semgrep's rules, Trivy's database and the Linux libraries a Rust project needs are downloaded fresh on every run and are not pinned.
 - Text in a public report is cleaned of markup, but the file names and messages of a scanner come from the code it read.
 - The AI review reads once a week, after a change went in. Code from before it was switched on has not been read.
 - crates.io does not say which crates run code while they are built, so an update that adds such a crate is not held back for it.

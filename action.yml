@@ -10,7 +10,8 @@ inputs:
   fail-on:
     description: >-
       When the run goes red. auto: a key that looks real, a security check that could not look, a serious
-      finding of the AI review, or (on a scheduled run) a serious hole in a package that has a fix.
+      finding of the AI review, or (on a scheduled run or one started by hand) a serious hole in a package
+      that has a fix.
       none: never. low, medium, high or critical: any security finding that serious, or a security check
       that could not look.
     default: 'auto'

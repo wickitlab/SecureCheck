@@ -42,6 +42,14 @@ test('a hole in a package counts on the weekly run, when it is serious and has a
   assert.equal(alarm.url, 'https://x/2');
 });
 
+test('the fix to go to is the smallest step up from what is installed', () => {
+  const fixed = (more) => alarmsOf({ checks: [looked('packages', [hole(more)])], full: true })[0].text;
+  assert.equal(fixed({ version: '7.4.0', fix: '7.5.2, 6.3.1, 5.7.2' }), 'Fixed in 7.5.2.');
+  assert.equal(fixed({ version: '6.2.0', fix: '7.5.2, 6.3.1, 5.7.2' }), 'Fixed in 6.3.1.');
+  // GitHub's list does not say what is installed.
+  assert.equal(fixed({ version: undefined, fix: '6.3.1' }), 'Fixed in 6.3.1.');
+});
+
 test('a finding of the AI review counts when it is serious', () => {
   assert.deepEqual(titles([looked('ai', [read, { ...read, severity: 'medium' }])]), ['Anyone can delete (high)']);
 });
@@ -51,6 +59,10 @@ test('on a public page, holes and AI findings are a number', () => {
   const shown = JSON.stringify(openly(alarms, { isPublic: true, repo: 'o/r' }));
   assert.ok(shown.includes('src/a.js') && shown.includes('1 package with a serious hole') && shown.includes('1 serious finding'));
   assert.ok(!/next|Anyone|owner check|src\/b\.js/.test(shown));
+  // The details are where the holes came from: GitHub's list, or nowhere yet when that one is off.
+  const place = (more) => openly(alarmsOf({ checks: [looked('packages', [hole(more)])], full: true }), { isPublic: true, repo: 'o/r' }).map((a) => [a.text, a.url])[0];
+  assert.deepEqual(place({ alert: 7 }), ['Listed under Dependabot alerts.', 'https://github.com/o/r/security/dependabot']);
+  assert.deepEqual(place(), ['Switch on Dependabot alerts to see which.', 'https://github.com/o/r/settings/security_analysis']);
   assert.deepEqual(openly(alarms, { isPublic: false }), alarms);
 });
 
@@ -127,7 +139,7 @@ function runReport(t, written, env = {}) {
   if (written) writeFileSync(at('work/results.json'), JSON.stringify(written));
   const log = execFileSync(process.execPath, [fileURLToPath(new URL('./report.mjs', import.meta.url))], {
     encoding: 'utf8',
-    env: { ...process.env, REPORTS: at('reports'), WORK: at('work'), GITHUB_REPOSITORY: 'o/r', GITHUB_SERVER_URL: 'https://github.com', GITHUB_STEP_SUMMARY: at('page.md'), GITHUB_OUTPUT: at('out'), ...env },
+    env: { ...process.env, REPORTS: at('reports'), WORK: at('work'), GITHUB_REPOSITORY: 'o/r', GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '2', GITHUB_STEP_SUMMARY: at('page.md'), GITHUB_OUTPUT: at('out'), ...env },
   });
   const text = (name) => (existsSync(at(name)) ? readFileSync(at(name), 'utf8') : '');
   return { log, text, outputs: Object.fromEntries(text('out').trim().split('\n').map((l) => l.split('='))) };
@@ -144,7 +156,7 @@ test('a public repository: nothing private in the log, the page, the download or
     }
     // Both places only the owner can see do get it.
     assert.ok(text('work/alarms.json').includes('next 14.0.0') && text('work/sarif-ai.sarif').includes('Anyone can delete'));
-    assert.deepEqual([outputs.failed, outputs.alarms, outputs['sarif-ai'], outputs['ai-category']], ['true', '2', 'true', 'securecheck-ai/c0ffee']);
+    assert.deepEqual([outputs.failed, outputs.alarms, outputs['sarif-ai'], outputs['ai-category']], ['true', '2', 'true', 'securecheck-ai/77-2']);
   }
 });
 

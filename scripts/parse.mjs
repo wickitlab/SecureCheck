@@ -6,8 +6,9 @@
 
 export const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 
-/** Test, fixture and sample files: a high-entropy string in there is nearly always made up. */
-const TEST_PATH = /(^|\/)(tests?|__tests__|specs?|fixtures?|__fixtures__|mocks?|__mocks__|testdata|e2e|examples?|samples?)\/|[._-](test|tests|spec|smoke)\.[a-z]+$|(^|\/)test_[^/]*\.py$|_tests?\.(py|rs|go|dart)$|Tests?\.cs$|\.Tests\//i;
+const TEST_PATH = /(^|\/)(tests?|__tests__|specs?|fixtures?|__fixtures__|mocks?|__mocks__|testdata|e2e)\/|[._-](test|tests|spec|smoke)\.[a-z]+$|(^|\/)test_[^/]*\.py$|_tests?\.(py|rs|go|dart)$|\.Tests\//i;
+const TEST_CLASS = /Tests?\.cs$/; // not GetLatest.cs
+const SAMPLE_PATH = /(^|\/)(examples?|samples?)\//i;
 
 /**
  * Written by a tool or copied in from elsewhere: nobody here maintains these lines. Folders like bin,
@@ -16,7 +17,9 @@ const TEST_PATH = /(^|\/)(tests?|__tests__|specs?|fixtures?|__fixtures__|mocks?|
  */
 const GENERATED_PATH = /(^|\/)(node_modules|vendor|\.vendor|dist|coverage|\.next|\.turbo|generated|__generated__|src-tauri\/gen|wwwroot\/lib|third[_-]?party)\/|\.min\.(js|css|mjs)$|(^|[/._-])bundle\.(js|css|mjs)$|\.(g|designer|generated)\.[a-z]+$|\.lock$|(^|\/)(package-lock\.json|pnpm-lock\.yaml|packages\.lock\.json|npm-shrinkwrap\.json)$/i;
 
-export const isTestPath = (path) => TEST_PATH.test(path);
+export const isTestPath = (path) => TEST_PATH.test(path) || TEST_CLASS.test(path);
+/** Tests, and code that shows how something is used. A random string in there is nearly always made up. */
+export const isSidePath = (path) => isTestPath(path) || SAMPLE_PATH.test(path);
 export const isGeneratedPath = (path) => GENERATED_PATH.test(path);
 
 /** How serious a scanner's own word for it is, in ours. */
@@ -50,7 +53,7 @@ export function parseGitleaks(report) {
       seen.times++;
       continue;
     }
-    const guess = f.RuleID === 'generic-api-key' && isTestPath(f.File);
+    const guess = f.RuleID === 'generic-api-key' && isSidePath(f.File);
     places.set(id, {
       check: 'keys',
       severity: guess ? 'low' : 'critical',
@@ -102,9 +105,13 @@ export function parseSemgrep(report, { owner = '', lineOf = () => '' } = {}) {
 // not among them: they only ask something of whoever changes that package itself.
 const COPYLEFT = /^(A?GPL|SSPL|OSL|EUPL|CPAL|RPL|CC-BY-(NC-)?SA)\b/i;
 
-/** "MIT OR GPL-3.0" leaves you the choice, "MIT AND GPL-3.0" does not. */
-export const isCopyleft = (licence) => licence.split(/\s+OR\s+/i)
-  .every((choice) => choice.split(/\s+AND\s+/i).some((part) => COPYLEFT.test(part.replace(/[()]/g, '').trim()) && !/exception/i.test(part)));
+/** "MIT OR GPL-3.0" leaves you the choice, "MIT AND GPL-3.0" does not. What is in brackets is settled first. */
+export function isCopyleft(licence) {
+  const inner = /\(([^()]*)\)/;
+  let open = licence;
+  while (inner.test(open)) open = open.replace(inner, (_, part) => (isCopyleft(part) ? 'GPL' : 'other'));
+  return open.split(/\s+OR\s+/i).every((choice) => choice.split(/\s+AND\s+/i).some((part) => COPYLEFT.test(part.trim()) && !/exception/i.test(part)));
+}
 
 export function parseTrivy(report) {
   if (!report || typeof report !== 'object' || !('SchemaVersion' in report)) throw new Error('not a Trivy report');
@@ -160,6 +167,7 @@ export function parseAlerts(alerts) {
     name: a.dependency?.package?.name,
     fix: a.security_vulnerability?.first_patched_version?.identifier || '',
     devOnly: a.dependency?.scope === 'development',
+    alert: a.number,
     url: a.html_url,
   }));
 }
@@ -191,7 +199,7 @@ export function parseCargoFmt({ code, stdout, stderr }) {
  * then says on what. A lint the project itself turned into an error is still a lint.
  */
 export function parseClippy({ code, stdout, stderr }) {
-  const places = new Set();
+  const places = new Map();
   let broken = '';
   for (const line of stdout.split('\n')) {
     if (!line.startsWith('{')) continue;
@@ -206,11 +214,11 @@ export function parseClippy({ code, stdout, stderr }) {
     const isLint = rule && !/^E\d+$/.test(rule.code);
     if (level === 'error' && !isLint && !/^aborting due to/.test(message)) broken ||= message;
     const at = spans?.find((s) => s.is_primary);
-    if (isLint && at) places.add(`${rule.code} ${at.file_name}:${at.line_start}`);
+    if (isLint && at) places.set(`${rule.code} ${at.file_name}:${at.line_start}`, entry.message.rendered ?? message);
   }
   // A build script that fails (a missing system library, say) only shows up on stderr.
   if (!broken && code !== 0 && !places.size) broken = buildError(stderr) || `cargo stopped with code ${code}`;
-  return { count: places.size, broken: broken.slice(0, 250) };
+  return { count: places.size, broken: broken.slice(0, 250), messages: [...places.values()] };
 }
 
 /** What cargo says went wrong, and what the build script itself said about it. */

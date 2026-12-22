@@ -6,8 +6,8 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    # Every Monday, also when nothing changed: new holes are found in old packages. The AI review reads
-    # the code of the week on this run only.
+    # Every Monday, also when nothing changed: new holes are found in old packages. This is also the run
+    # on which the AI review reads the code of the week.
     - cron: '0 6 * * 1'
   workflow_dispatch:
 

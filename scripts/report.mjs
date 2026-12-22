@@ -57,8 +57,9 @@ function packageAlarms(findings) {
   const packages = new Map();
   for (const f of findings.filter((x) => serious(x) && x.fix)) {
     const seen = packages.get(f.name);
-    // Trivy lists every branch that got a fix ("4.17.21, 5.0.1"). The first one is the smallest step.
-    const fix = f.fix.split(',')[0].trim();
+    // Trivy lists every branch that got a fix ("7.5.2, 6.3.1"). The one to go to is the smallest step up.
+    const fixes = f.fix.split(',').map((v) => v.trim()).sort(compareVersions);
+    const fix = fixes.find((v) => f.version && compareVersions(v, f.version) > 0) ?? fixes[0];
     if (!seen) packages.set(f.name, { ...f, fix, holes: 1 });
     else {
       seen.holes++;
@@ -69,7 +70,7 @@ function packageAlarms(findings) {
   return [...packages.values()]
     .sort((a, b) => rank(b.severity) - rank(a.severity))
     .map((p) => ({
-      kind: 'package', severity: p.severity, url: p.url,
+      kind: 'package', severity: p.severity, url: p.url, listed: p.alert !== undefined,
       title: `${p.name} ${p.version ?? ''}`.trim() + ` has ${p.holes === 1 ? `a ${p.severity} hole` : `${p.holes} holes, the worst is ${p.severity}`}`,
       text: `Fixed in ${p.fix}.`,
     }));
@@ -81,7 +82,12 @@ export function openly(alarms, { isPublic, repo, server = 'https://github.com' }
   const count = (kind) => alarms.filter((a) => a.kind === kind).length;
   const hidden = [];
   if (count('package')) {
-    hidden.push({ kind: 'package', title: `${plural(count('package'), 'package')} with a serious hole and a fix`, text: 'Listed under Dependabot alerts.', url: `${server}/${repo}/security/dependabot` });
+    const listed = alarms.every((a) => a.kind !== 'package' || a.listed);
+    hidden.push({
+      kind: 'package', title: `${plural(count('package'), 'package')} with a serious hole and a fix`,
+      text: listed ? 'Listed under Dependabot alerts.' : 'Switch on Dependabot alerts to see which.',
+      url: `${server}/${repo}/${listed ? 'security/dependabot' : 'settings/security_analysis'}`,
+    });
   }
   if (count('ai')) {
     hidden.push({ kind: 'ai', title: `AI review: ${plural(count('ai'), 'serious finding')}`, text: 'The details are in the Security tab.', url: `${server}/${repo}/security/code-scanning` });
@@ -237,14 +243,14 @@ function main() {
   for (const a of shown.alarms.slice(0, 10)) console.log(annotation(a, failed ? 'error' : 'warning'));
 
   // The two sets go up separately: what a scanner finds is found again on the next run, but the AI
-  // review reads another week each time. So each of its uploads has a name of its own, and closes no
-  // other one.
+  // review reads another week each time, and never says the same thing twice. So each run has a name of
+  // its own for them, and closes nothing an earlier one reported.
   const ai = results.checks.find((c) => c.id === 'ai').findings;
   const uploads = {
     'sarif-ai': isPublic && ai.length ? ai : null,
     'sarif-scanners': env.UPLOAD_SARIF === 'true' ? forSecurityTab(results, isPublic) : null,
   };
-  const outputs = [`failed=${failed}`, `alarms=${alarms.length}`, `ai-category=securecheck-ai/${results.sha}`];
+  const outputs = [`failed=${failed}`, `alarms=${alarms.length}`, `ai-category=securecheck-ai/${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`];
   for (const [name, findings] of Object.entries(uploads)) {
     if (findings) writeFileSync(join(work, `${name}.sarif`), JSON.stringify(sarifOf(findings)));
     outputs.push(`${name}=${Boolean(findings)}`);

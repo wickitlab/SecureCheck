@@ -60,7 +60,7 @@ async function main() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  main().catch((err) => {
+  await main().catch((err) => {
     console.log(`::warning::The Discord message was not sent: ${err.message}`);
     process.exitCode = 1;
   });

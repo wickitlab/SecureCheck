@@ -51,14 +51,17 @@ paths = [
 
 GitHub already keeps a list of the holes in your packages, for every package manager and with what you dismissed. The scan reads that list. In a pull request it reads the lock files itself, because GitHub's list is about your main branch.
 
+Without a lock file nobody can say exactly which versions you use, so the report names the places where one is missing.
+
 ### The AI review
 
-With an API key, Claude reads the code that changed: whole files with every changed line marked, what was taken out, plus the files they import and the files that import them. It looks for what scanners cannot see, such as a page that shows one customer the data of another.
+With an API key, Claude reads the code that changed and looks for what scanners cannot see, such as a page that shows one customer the data of another. It gets whole files with every changed line marked, or the parts around the changes when a file has more than 900 lines. It also gets what was taken out, the files that the changed ones import, and the ones that import them. It follows imports in TypeScript, JavaScript and Rust, and in Python when they look like `from .name`.
 
 - **Once a week.** The weekly run reads what came into the branch during the last 8 days, through a pull request or straight. It does the same when you start it by hand. It does not read on a push or in a pull request: that would leave out what comes in another way, and in a public repository it would show a hole to everybody before it is closed. The price for that is a few days: a hole is found after it went in.
 - **Two passes.** The first one looks for problems. The second gets the same code and the list, and has to try to prove each one wrong. Only what survives is reported.
-- **A limit.** One run reads up to four times 150,000 tokens, which is a very full week. A normal week costs a few cents, a full one about 2 dollars, and the price is in the log. When there is more than that, the report names the files that were not read and counts as "could not look".
-- **What it leaves out:** tests, lock files, generated files, and data files of more than 20,000 characters.
+- **A limit.** One run reads up to four times 150,000 tokens, which is a very full week. A normal week costs a few cents, a full one about 2 dollars, and the price is in the log. When there is more than that, the report counts as "could not look" and names the first files that were not read. The whole list is in `summary.json` in the download.
+- **What it leaves out:** tests, generated files and lock files, documentation and styles, everything that is not text, and files made to hold keys. A change of more than 20,000 characters in a data file is not read either, and the report says so.
+- **In a public repository a finding stays open** in the Security tab until you close it. The next run reads other code, so it cannot tell whether you fixed something.
 
 ### Quality counts
 
@@ -73,7 +76,7 @@ An update is merged when every line of this is true:
 1. It comes from Dependabot, it is one commit, and GitHub signed it. Nobody added anything.
 2. Every package in it moves by a patch or a minor. Below 1.0.0 a minor counts as big, because that is how those projects use it.
 3. It only changes npm or Cargo files, including a lock file.
-4. Your tests passed on exactly this commit, in the last 14 days, and none of them was skipped.
+4. Your tests passed on exactly this commit, in the last 14 days, and none of them was skipped. When you name the jobs that count, this is about those.
 5. Every version it brings, also the ones deep down, comes from the usual registry, is at least 7 days old, was not withdrawn and is not reported as malicious. For npm two more things count: no package starts to run a script when it is installed, and its makers do not advise against that version. What your project already lived with is no reason to stop.
 6. It still fits on the main branch.
 
@@ -99,7 +102,8 @@ A merge made this way does not start workflows that run on a push, so it does no
 | Clippy: it does not build on Linux | The project needs Windows, or a library the runner does not have. The rest of the scan is not affected |
 | No Discord message | Nothing needed you. If something did, the log of the step says why it was not sent |
 | The AI review could not look | The reason is in the report. Most often the key is wrong, or its account has no credit left or reached its spending limit |
-| The AI review never reads | It reads on a scheduled run. Give your workflow a weekly `schedule` |
-| An update says its tests never ran | They skip Dependabot, or the file has another name than `ci.yml` (input `tests`) |
+| The AI review never reads | It reads on a scheduled run, or when you start one by hand. Give your workflow a weekly `schedule` |
+| An update says its tests never ran | They skip Dependabot's pull requests, see above |
+| The updates stop with "There is no workflow file" | Your tests are in a file with another name than `ci.yml`. Give it with the input `tests` |
 | An update says a lock file is written in a form that is not known here | npm 7 and newer, pnpm 9 and newer and Cargo are read. A file from an older version, or from a newer one than SecureCheck knows, is left to you |
 | Nothing ran this week | GitHub stops the schedule of a public repository after 60 days without a commit. Press "Enable workflow" on its Actions page |

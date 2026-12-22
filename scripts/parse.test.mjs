@@ -21,12 +21,14 @@ test('random text in a test file is listed but does not raise the alarm, a known
 });
 
 test('test paths are told from product paths', () => {
-  for (const path of ['test/a.ts', 'src/__tests__/a.ts', 'src/a.test.ts', 'src/a.spec.tsx', 'pkg/a_test.go', 'tests/test_a.py', 'Api.Tests/UserTests.cs', 'examples/demo.js']) {
-    assert.ok(p.isTestPath(path), path);
+  for (const path of ['test/a.ts', 'src/__tests__/a.ts', 'src/a.test.ts', 'src/a.spec.tsx', 'pkg/a_test.go', 'tests/test_a.py', 'Api.Tests/UserTests.cs', 'Api/UserTest.cs']) {
+    assert.ok(p.isTestPath(path) && p.isSidePath(path), path);
   }
-  for (const path of ['src/latest/a.ts', 'src/contest.ts', 'src/attestation.ts', 'server/Program.cs', 'src/testing.ts']) {
-    assert.ok(!p.isTestPath(path), path);
+  for (const path of ['src/latest/a.ts', 'src/contest.ts', 'src/attestation.ts', 'server/Program.cs', 'src/testing.ts', 'Handlers/GetLatest.cs', 'Handlers/Contests.cs']) {
+    assert.ok(!p.isTestPath(path) && !p.isSidePath(path), path);
   }
+  // Code that shows how something is used gets read like any other, and a random string in it is made up.
+  for (const path of ['examples/demo.js', 'src/samples/upload.ts']) assert.ok(!p.isTestPath(path) && p.isSidePath(path), path);
 });
 
 test('written by a tool, or by hand in a folder with a name like that', () => {
@@ -86,8 +88,10 @@ test('Trivy: packages, settings, and only the licences that ask something of you
 });
 
 test('a licence counts when it asks for your own code, once per package', () => {
-  for (const name of ['GPL-3.0-only', 'AGPL-3.0', 'SSPL-1.0', 'EUPL-1.2', 'CC-BY-SA-4.0', '(MIT AND GPL-2.0)', 'GPL-2.0 OR AGPL-3.0']) assert.ok(p.isCopyleft(name), name);
-  for (const name of ['MIT', 'LGPL-3.0-or-later', 'MPL-2.0', 'WTFPL', 'CC-BY-4.0', '(MIT OR GPL-3.0)', 'Apache-2.0 AND LGPL-2.1', 'GPL-2.0-with-classpath-exception']) assert.ok(!p.isCopyleft(name), name);
+  for (const name of ['GPL-3.0-only', 'AGPL-3.0', 'SSPL-1.0', 'EUPL-1.2', 'CC-BY-SA-4.0', '(MIT AND GPL-2.0)', 'GPL-2.0 OR AGPL-3.0',
+    '(MIT OR Apache-2.0) AND GPL-3.0', 'GPL-3.0 AND (MIT OR Apache-2.0)', '((MIT OR X11) AND (GPL-3.0 OR AGPL-3.0))']) assert.ok(p.isCopyleft(name), name);
+  for (const name of ['MIT', 'LGPL-3.0-or-later', 'MPL-2.0', 'WTFPL', 'CC-BY-4.0', '(MIT OR GPL-3.0)', 'Apache-2.0 AND LGPL-2.1', 'GPL-2.0-with-classpath-exception',
+    '(MIT AND GPL-3.0) OR Apache-2.0', 'MIT OR (GPL-3.0 AND BSD-3-Clause)', 'MIT AND (GPL-2.0 WITH Classpath-exception-2.0)']) assert.ok(!p.isCopyleft(name), name);
   const list = (Target, ...names) => ({ Target, Class: 'license', Licenses: names.map((Name) => ({ Name, Category: 'restricted', PkgName: 'copy' })) });
   const { licences } = p.parseTrivy({ SchemaVersion: 2, Results: [list('package-lock.json', 'GPL-3.0', 'LGPL-3.0'), list('web/package-lock.json', 'GPL-3.0')] });
   assert.deepEqual(licences.map((f) => [f.text, f.file]), [['copy is under GPL-3.0', 'package-lock.json']]);
@@ -100,7 +104,7 @@ test("GitHub's alerts", () => {
     security_advisory: { ghsa_id: 'GHSA-1', cve_id: null, summary: 'Bad thing', severity: 'medium' },
     security_vulnerability: { severity: 'critical', first_patched_version: null },
   }]);
-  assert.deepEqual([a.name, a.severity, a.rule, a.fix, a.devOnly], ['left', 'critical', 'GHSA-1', '', true]);
+  assert.deepEqual([a.name, a.severity, a.rule, a.fix, a.devOnly, a.alert], ['left', 'critical', 'GHSA-1', '', true, 7]);
   assert.throws(() => p.parseAlerts({ message: 'Not Found' }));
 });
 
@@ -120,7 +124,7 @@ test('cargo fmt counts files, and a missing toolchain is not a tidy project', ()
 });
 
 const message = (level, text, code, file = 'src/a.rs', line = 1) => JSON.stringify({
-  reason: 'compiler-message', message: { level, message: text, code: code && { code }, spans: [{ is_primary: true, file_name: file, line_start: line }] },
+  reason: 'compiler-message', message: { level, message: text, rendered: `${level}: ${text}`, code: code && { code }, spans: [{ is_primary: true, file_name: file, line_start: line }] },
 });
 
 test('clippy: one lint per place, also when the project made it an error', () => {
@@ -131,7 +135,7 @@ test('clippy: one lint per place, also when the project made it an error', () =>
     message('error', 'aborting due to 1 previous error', null),
     JSON.stringify({ reason: 'build-finished', success: false }),
   ].join('\n');
-  assert.deepEqual(p.parseClippy({ code: 101, stdout, stderr: '' }), { count: 2, broken: '' });
+  assert.deepEqual(p.parseClippy({ code: 101, stdout, stderr: '' }), { count: 2, broken: '', messages: ['warning: needless', 'error: unused'] });
 });
 
 test('clippy: a build that broke says on what', () => {
@@ -140,7 +144,7 @@ test('clippy: a build that broke says on what', () => {
   assert.match(p.parseClippy({ code: 101, stdout: '', stderr }).broken, /alsa-sys/);
   const script = "error: failed to run custom build command for `app v0.1.0 (/home/runner/work/app)`\n\nCaused by:\n  process didn't exit successfully: `x` (exit status: 1)\n  --- stdout\n  cargo:rustc-cfg=desktop\n\n  --- stderr\n  thread 'main' panicked at build.rs:2:\n  resource path `bin/helper` doesn't exist\n  note: run with `RUST_BACKTRACE=1`\nwarning: build failed";
   assert.equal(p.parseClippy({ code: 101, stdout: '', stderr: script }).broken, "failed to run custom build command for `app v0.1.0`: resource path `bin/helper` doesn't exist");
-  assert.deepEqual(p.parseClippy({ code: 0, stdout: '', stderr: '' }), { count: 0, broken: '' });
+  assert.deepEqual(p.parseClippy({ code: 0, stdout: '', stderr: '' }), { count: 0, broken: '', messages: [] });
 });
 
 test('dotnet format, ESLint, jscpd and lizard', () => {
