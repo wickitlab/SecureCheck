@@ -1,33 +1,56 @@
 # Changelog
 
-All notable changes to SecureCheck are documented here. The format is based on
-[Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
-semantic versioning.
+All notable changes to SecureCheck. The format is based on [Keep a Changelog](https://keepachangelog.com/), and versions follow [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [2.0.0] - 2026-12-22
 
-### Added
-- Composite action (`action.yml`) so SecureCheck can be used as
-  `- uses: wickitlab/SecureCheck@<ref>` and listed on the GitHub Marketplace.
-- SARIF output from Gitleaks, Semgrep and Trivy, uploaded to GitHub code
-  scanning (Security tab plus inline PR annotations). Requires the calling job
-  to grant `security-events: write`.
-- Configurable severity gate via the `fail-on` input
-  (`none` | `low` | `medium` | `high` | `critical`). Detected secrets are always
-  treated as critical.
-- Caching for pip, npm and the Trivy database, and a `concurrency` group (in the
-  reusable workflow) to cancel superseded runs.
-- `gitleaks-version` input to pin the Gitleaks release.
-- Findings-by-severity summary written to the job summary.
-- Example consumer workflows under `examples/`.
-- Dependabot configuration to keep pinned action versions current.
+The scan was rebuilt after measuring it on 31 repositories: 304 alarms about keys were all wrong, and several checks had reported zero for months because they crashed.
 
 ### Changed
-- The reusable workflow (`.github/workflows/scan.yml`) still carries its own copy
-  of the scan steps; turning it into a thin wrapper around the composite action
-  is still to do.
-- `notify.mjs` reads reports from the run's reports directory instead of a
-  hardcoded `/tmp` path.
-- The em-dash (U+2014) style check no longer fails builds by default. It is a
-  personal style rule, not a security control, so it is now opt-in through the
-  `style_check` input of the reusable workflow.
+
+- **A run can go red now.** With the new default `fail-on: auto` it does when something needs you: a key that looks real, a security check that could not look, a serious finding of the AI review, or, on a scheduled run, a serious hole in a package that has a fix. `fail-on: none` keeps it green.
+- **Discord gets a message only when something needs you**, instead of one per run.
+- The AI review reads whole files and what surrounds them instead of the first 40,000 characters of a diff, checks its own findings in a second pass, and reads each change once: in its pull request, or on the weekly run.
+- Holes in packages come from GitHub's Dependabot alerts. Lock files are read with Trivy in a pull request, or when the alerts cannot be read.
+- `scan.yml` calls the action, so both give the same result, and it takes the scripts from the version you call instead of from the main branch.
+- Scanner findings go to the Security tab only when asked for (`upload-sarif: true`). The findings of the AI review go there by themselves in a public repository.
+- On public pages, holes in packages and AI findings appear as a number.
+- The default Node.js version is 24, and the SecureCheck scripts need 22 or newer.
+
+### Added
+
+- `updates.yml`: merges the small updates of Dependabot after checking them, and lists the rest with the reason.
+- "Could not look", with the reason, for every check that broke or was not allowed to look.
+- New or old, for hints about code and settings.
+- Rules for keys of Discord and Supabase.
+- `report-name`, for a run that scans more than once.
+- A whole scan of a repository with known problems in the tests of SecureCheck itself.
+
+### Fixed
+
+- Clippy never ran on a project with system libraries or a Tauri app. The libraries are installed now, and Tauri's missing files no longer stop it.
+- `dotnet format` failed on Windows projects and counted that as zero.
+- Trivy skipped development packages, and reported zero for projects without a lock file.
+- The scan no longer counts its own files.
+- Every tool is pinned with a checksum, the npm packages included.
+
+### Removed
+
+- The inputs `python-version`, `dotnet-version`, `gitleaks-version` and `run-claude`, and `python_version` and `dotnet_version` of `scan.yml`. Take them out when you move to `@v2`: a reusable workflow does not start with an input it does not know.
+- `gate.mjs`. `report.mjs` decides now.
+
+### Moving from v1
+
+1. Change `@v1` to `@v2` and take out the inputs above.
+2. Add `vulnerability-alerts: read` to the permissions, and a weekly schedule if there is none.
+3. Run it once by hand. Put what is not a key into `.gitleaks.toml` before you rely on it.
+
+`@v1` keeps working as it did.
+
+## [1.0.1] - 2026-11-11
+
+- `scan.yml` gets its scripts from the new address of this repository.
+
+## [1.0.0] - 2026-07-27
+
+- The first tagged version: the action and the reusable workflow with Gitleaks, Semgrep and Trivy, quality counts, SARIF upload, the `fail-on` setting, one Discord message per run and the optional AI review of a pull request.

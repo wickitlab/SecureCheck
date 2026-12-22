@@ -51,7 +51,7 @@ export function parseGitleaks(report) {
       check: 'keys',
       severity: guess ? 'low' : 'critical',
       rule: f.RuleID,
-      text: guess ? 'Random-looking text in a test file' : f.Description || 'Looks like a key',
+      text: guess ? 'Random-looking text in a test file' : firstSentence(f.Description) || 'Looks like a key',
       file: f.File,
       line: f.StartLine,
       commit: String(f.Commit ?? '').slice(0, 10),
@@ -197,10 +197,17 @@ export function parseClippy({ code, stdout, stderr }) {
     if (isLint && at) places.add(`${rule.code} ${at.file_name}:${at.line_start}`);
   }
   // A build script that fails (a missing system library, say) only shows up on stderr.
-  if (!broken && code !== 0 && !places.size) {
-    broken = /^error(?:\[\w+\])?: (.+)$/m.exec(stderr)?.[1] ?? (lastLine(stderr) || `cargo stopped with code ${code}`);
-  }
-  return { count: places.size, broken: broken.slice(0, 200) };
+  if (!broken && code !== 0 && !places.size) broken = buildError(stderr) || `cargo stopped with code ${code}`;
+  return { count: places.size, broken: broken.slice(0, 250) };
+}
+
+/** What cargo says went wrong, and what the build script itself said about it. */
+function buildError(stderr) {
+  const error = /^error(?:\[\w+\])?: (.+)$/m.exec(stderr)?.[1].replace(/ \(\/[^)]*\)/, '');
+  if (!error) return lastLine(stderr);
+  const own = /^ *--- stderr\n((?: +.*\n?)+)/m.exec(stderr)?.[1] ?? '';
+  const why = own.split('\n').map((l) => l.trim()).filter((l) => l && !/^(note:|thread '|stack backtrace|warning:)/.test(l)).at(-1);
+  return why ? `${error}: ${why}` : error;
 }
 
 /** `dotnet format whitespace --report`: one entry per file that would change. */

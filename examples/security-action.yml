@@ -1,0 +1,33 @@
+# The same scan as a step in a job of your own, for when you want to do more in that job.
+# Copy this file to .github/workflows/security.yml in your repository.
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  vulnerability-alerts: read
+  security-events: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0               # a key stays in the history after it is deleted
+          persist-credentials: false
+
+      - uses: wickitlab/SecureCheck@v2
+        with:
+          fail-on: auto
+          discord-webhook: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}

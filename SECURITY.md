@@ -1,90 +1,60 @@
 # Security
 
-SecureCheck runs as a reusable GitHub Actions workflow inside other people's repositories and reaches out to two third-party services (Discord and, optionally, Anthropic). Its security posture is therefore both about hardening this workflow and about being a well-behaved guest in consumer repos.
+SecureCheck runs inside other people's repositories. This page says what it can touch there, what leaves the runner, and what is left to worry about.
 
-## Current posture
+## What it can do in your repository
 
-### Permissions
+| Part | Permissions | What for |
+| --- | --- | --- |
+| Scan | `contents: read`, `vulnerability-alerts: read`, `security-events: write` | Read the code and the alert list, put findings in the Security tab |
+| Updates | `contents: write`, `pull-requests: read`, `actions: read` | Merge a checked update, read the pull requests and whether their tests passed |
 
-The reusable workflow declares the minimum permissions it needs at the top of `.github/workflows/scan.yml`:
+The permissions are written in your own workflow, so you can see and narrow them. The scan never writes to your code, your pull requests or your issues.
 
-```yaml
-permissions:
-  contents: read
-```
+The two parts are separate jobs on purpose. The scan runs code of your repository (ESLint settings, Rust build scripts), so it must not be able to write. The updates job can write, so it runs no code but SecureCheck's own.
 
-No write permissions are requested. The workflow does not push commits, edit PRs, or post comments. All output goes to Discord and to a workflow artifact.
+## Secrets
 
-### Secrets handling
+- `DISCORD_WEBHOOK_URL` is given to the message step only, `ANTHROPIC_API_KEY` to the AI review step only. Neither is written to a file, a log or an output, and an error from Discord never repeats the address.
+- Scanners are started without any environment variable whose name looks like a secret.
+- The checkout leaves no token behind (`persist-credentials: false`). In a job of your own, set that yourself.
+- Gitleaks masks what it finds, so the reports do not hold the key. They do say where it is.
 
-Two secrets flow through the pipeline:
+A pull request from a fork gets no secrets from GitHub, so it is scanned without the message and without the AI review.
 
-- `DISCORD_WEBHOOK_URL`: read at the Post step only. Never logged. The script `scripts/notify.mjs` checks for absence and exits early.
-- `ANTHROPIC_API_KEY`: read at the Claude step only. The workflow short-circuits with a printed "skipping" line when the value is empty, before invoking `npm install` or the Node script. The key is passed via `env:` to the script and read once with `process.env.ANTHROPIC_API_KEY`.
+## What leaves the runner
 
-Neither secret is written to disk or to step outputs.
+| To | What |
+| --- | --- |
+| GitHub | Findings for the Security tab, the reports of the run |
+| Semgrep | The address of the repository and usage data, to pick the rules. Not your code |
+| Trivy's database, npm, PyPI, crates.io | Requests for downloads |
+| npm, crates.io, osv.dev (updates) | Names and versions of the packages an update brings |
+| Anthropic, only with a key | The code that changed, with the files around it, as it is |
+| Discord, only with an address | The short list of what needs you |
 
-### Scanner output handling
+If your code must not leave GitHub, do not set `ANTHROPIC_API_KEY`.
 
-- Gitleaks runs with `--redact` so any matched secrets are masked in the JSON report.
-- Each scanner writes to `/tmp/<scanner>.json` on the runner. Counts are extracted with `jq`. The raw reports are uploaded as a workflow artifact with 14-day retention and `if-no-files-found: ignore`.
-- Artifacts inherit the consumer repo's default access controls. Anyone who can read the consumer repo's Actions tab can download the reports.
+## Public repositories
 
-### Network egress
+The logs, pages and downloads of a public repository are public. Holes in packages and AI findings appear there as a number only, and the details go to the Security tab and Discord. Keys are named with their place, because they are already public and need a hurry. Hints from Semgrep and Trivy's settings checks are listed in full: anyone can run the same free tools on public code.
 
-Outbound traffic during a run:
+## What an attacker could try
 
-- GitHub (checkout, action downloads, artifact upload)
-- `https://github.com/gitleaks/gitleaks/releases/...` (gitleaks binary)
-- PyPI (Semgrep install via `pip`)
-- Trivy database mirror (handled by the Trivy action)
-- npm registry (only when the Claude step runs, to install `@anthropic-ai/sdk`)
-- `https://api.anthropic.com/` (only when the Claude step runs)
-- `https://discord.com/api/webhooks/...` (Discord webhook host)
+- **A pull request that attacks the scan.** It can put code in an ESLint setting or a build script, which then runs in a job that can only read and holds no secret. It can also break a scanner, which shows up as "could not look" and turns the run red.
+- **A pull request that talks to the AI.** Text in code can try to convince the reader that nothing is wrong. It can only hide a finding that way: the answer is a list with fixed fields, and nothing acts on it.
+- **A bad release of a package.** The updates wait 7 days, check for reports and refuse new install scripts. A release that stays unnoticed for longer than that gets through, as it would with a person.
+- **A pull request dressed up as Dependabot's.** The author, the signature of GitHub, the branch and the number of commits all have to match, and it has to come from the repository itself.
+- **SecureCheck itself.** Whoever controls this repository controls what runs in yours. Pin a commit instead of `@v2` if that matters to you.
 
-### Failure modes are non-fatal
+## Known limits
 
-Every scanner is invoked with `exit-code: 0` or `|| true` so a finding does not fail the run. The Claude step always exits 0 even on API failure, returning `[]` instead. The notifier exits 0 when the webhook is missing. This keeps the artifact upload step reachable regardless of upstream issues.
-
-## Threat model
-
-### What an attacker on a malicious PR can do
-
-The workflow runs on `pull_request`, which on public repos uses the default `pull_request` event (not `pull_request_target`). This means the workflow checks out the PR branch but runs with the base branch's secrets restricted to the same scope. Since this workflow declares `contents: read` and no write tokens, a PR cannot use it to push code or comment on issues.
-
-A PR can still:
-
-- Add a malicious file that one of the scanners executes (Semgrep does not execute code, Trivy does not execute code, gitleaks does not execute code, but the consumer's other steps might).
-- Submit a giant diff that consumes the Claude API budget. This is mitigated by the 40,000-character cap in `scripts/claude-review.mjs` and by the per-account rate limits Anthropic enforces.
-- Cause noisy Discord notifications. This is just noise, not a security issue.
-
-### What the workflow cannot do
-
-- Read or modify the consumer's secrets beyond `DISCORD_WEBHOOK_URL` and `ANTHROPIC_API_KEY`.
-- Persist anything between runs.
-- Send data to anywhere other than the third-party endpoints listed above.
-
-### What a compromised SecureCheck repo could do
-
-If this repo were compromised and a consumer pinned to `@main`, the attacker could exfiltrate the two secrets in the consumer's repo by editing the workflow or scripts. This is the standard reusable-workflow trust model. Consumers who care should pin to a specific commit SHA in their `uses:` line.
-
-## Known weaknesses
-
-- Third-party actions are pinned to commit SHAs (version kept as a trailing comment), so tag movement is not a vector. Dependabot keeps the pins current.
-- `package.json` declares `@anthropic-ai/sdk` with a caret range and there is no committed `package-lock.json`. The Claude step does an unpinned `npm install` at runtime.
-- The diff fed to Claude is sent verbatim. Diffs can contain accidentally committed secrets. Anthropic's data policy applies; consumers who treat their code as confidential should review that before enabling the optional step.
-- Gitleaks output is redacted, but Semgrep, Trivy, and Claude outputs are not. Anyone with artifact-download access on the consumer repo sees those raw reports.
+- Semgrep's rules and Trivy's database are downloaded fresh on every run and are not pinned.
+- Text in a public report is cleaned of markup, but the file names and messages of a scanner come from the code it read.
+- The AI review reads what changed. Code from before it was switched on has not been read.
 
 ## Reporting a vulnerability
 
-Email `support@wickitlab.com`. Please do not file a public GitHub issue for security reports. Include:
+Email `support@wickitlab.com`. Please do not open a public issue. Say what is wrong, how to repeat it and what somebody could do with it. An answer follows within a few working days.
 
-- A short description of the issue.
-- The minimum repro (workflow snippet, malicious input, or attack scenario).
-- Your assessment of impact.
-
-A response typically follows within a few business days.
-
-## Disclosure policy
-
-Coordinated disclosure. Once a fix is available and consumers have had a reasonable window to update (or pin past the bad commit), the issue is documented in the changelog or release notes.
+Once a fix is out and users had time to update, the problem is described in the changelog.

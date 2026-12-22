@@ -2,11 +2,13 @@
   <img src="assets/banner.png" alt="SecureCheck banner" />
 </p>
 
-**One reusable security pipeline for every repository you ship.**
+**One security check for every repository you ship, quiet until something needs you.**
 
-SecureCheck runs a multi-scanner security pipeline on every push and pull request: secrets, SAST, dependency CVEs, IaC and license checks, per-language quality linters and code metrics. Results can be posted to Discord as one severity-coloured embed per run, and an optional Claude review reads the pull request diff for logic issues the scanners miss.
+SecureCheck looks through a repository for leaked keys, holes in packages and risky code, on every change and once a week. It raises the alarm for a key that looks real, a serious hole that has a fix, or a check that could not look. Everything else it finds is in the report of the run, for when you want to read it. An optional AI review reads the code that changed for the mistakes scanners do not see.
 
-It ships in two forms: a **reusable workflow** (`wickitlab/SecureCheck/.github/workflows/scan.yml@v1`) that manages the whole job for you, and a **composite action** (`wickitlab/SecureCheck@v1`) that adds SARIF upload to GitHub code scanning and a `fail-on` severity gate. Scanners and rules live in this one repository; each consumer repo holds a thin caller, so updates reach every project at once. The glue is Node.js scripts (`scripts/`).
+It also takes care of dependency updates: small ones that Dependabot proposes are checked and merged, and you get a short list of the ones that need a person.
+
+All of it lives in this one repository. Each repository that uses it holds a few lines that call it, so an improvement here reaches every project at once.
 
 ## Contents
 
@@ -26,24 +28,24 @@ It ships in two forms: a **reusable workflow** (`wickitlab/SecureCheck/.github/w
 
 | Layer | Technology |
 | --- | --- |
-| Delivery | GitHub reusable workflow (`.github/workflows/scan.yml`) and composite action (`action.yml`) |
-| Secrets | Gitleaks (pinned release) |
-| SAST | Semgrep, `auto` ruleset |
-| Dependencies, IaC, licenses | Trivy (vulnerabilities, misconfigurations, licenses) |
-| Quality linters | ESLint, ruff, `cargo fmt` and clippy, `dotnet format` |
-| Metrics | lizard (complexity), jscpd (duplication) |
-| Reporting | Node.js scripts: Discord embed, severity gate, optional Claude review (`@anthropic-ai/sdk`) |
-| Tests | `node --test` |
+| Delivery | Composite action (`action.yml`) and two reusable workflows (`scan.yml`, `updates.yml`) |
+| Keys | Gitleaks, with extra rules for Discord webhooks and Supabase keys |
+| Packages | GitHub's Dependabot alerts, and Trivy for lock files in a pull request |
+| Code and settings | Semgrep with its `auto` rules, Trivy for containers and infrastructure files |
+| AI review | Claude Sonnet, through `@anthropic-ai/sdk` |
+| Quality counts | ESLint, Ruff, Clippy and rustfmt, `dotnet format`, Lizard, jscpd |
+| Glue and tests | Node.js scripts without other dependencies, `node --test` |
 
 ## Prerequisites
 
-- A GitHub repository you want to scan, with Actions enabled.
-- Optional: a Discord channel with an incoming webhook (channel settings, Integrations, Webhooks, New Webhook, Copy Webhook URL) for the run summary.
-- Optional: an Anthropic API key for the Claude pull request review.
+- A GitHub repository with Actions enabled. Public and private both work, on the free plan too.
+- Dependabot alerts switched on (Settings, Advanced Security). They know every package manager and which version fixes a hole.
+- Optional: a Discord webhook, for a message when something needs you.
+- Optional: an Anthropic API key, for the AI review.
 
 ## Getting started
 
-1. Create `.github/workflows/security.yml` in the repository you want to scan. Using the reusable workflow:
+1. Create `.github/workflows/security.yml` in the repository you want to scan:
 
    ```yaml
    name: Security
@@ -52,174 +54,170 @@ It ships in two forms: a **reusable workflow** (`wickitlab/SecureCheck/.github/w
      push:
        branches: [main]
      pull_request:
+     schedule:
+       - cron: '0 6 * * 1'     # every Monday
+     workflow_dispatch:
 
    permissions:
      contents: read
+     vulnerability-alerts: read   # GitHub's list of holes in your packages
+     security-events: write       # AI findings in the Security tab, not needed when private
 
    jobs:
      scan:
-       uses: wickitlab/SecureCheck/.github/workflows/scan.yml@v1
-       secrets:
-         DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}      # optional
-         ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}          # optional
+       uses: wickitlab/SecureCheck/.github/workflows/scan.yml@v2
+       secrets:                   # both are optional
+         DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+         ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
    ```
 
-   Mapping the two secrets explicitly, rather than `secrets: inherit`, follows least privilege: only these two are ever passed, and both are optional.
+   The weekly run is not optional in spirit: a hole is often found in a package long after you installed it. GitHub switches the schedule of a public repository off after 60 days without a commit, and says so by email.
 
-2. Optionally set the secrets on the consumer repository (use the secret names, never paste a value into a workflow file):
+2. Optionally set the two secrets. Paste the values when asked, never into a file:
 
    ```bash
    gh secret set DISCORD_WEBHOOK_URL --repo <owner>/<repo>
    gh secret set ANTHROPIC_API_KEY --repo <owner>/<repo>
    ```
 
-   The Claude step detects the secret at run time and is skipped silently when it is absent. With no webhook, no Discord message is posted.
+3. Run it once by hand (Actions, Security, Run workflow) and look at the result. If it names keys that are not keys, [accept them](#accepting-a-finding) before you rely on it.
 
-3. Or use the composite action instead, if you want SARIF upload to code scanning and the `fail-on` gate:
+4. Optionally let it handle updates as well: copy [`examples/updates.yml`](examples/updates.yml) and [`examples/dependabot.yml`](examples/dependabot.yml).
 
-   ```yaml
-   permissions:
-     contents: read
-     security-events: write   # required to upload SARIF to code scanning
-
-   jobs:
-     securecheck:
-       runs-on: ubuntu-latest
-       steps:
-         - uses: actions/checkout@v7
-           with:
-             fetch-depth: 0     # full history for gitleaks and the PR diff
-         - uses: wickitlab/SecureCheck@v1   # pin @v1 for the stable line, @main for latest
-           with:
-             fail-on: high
-             discord-webhook: ${{ secrets.DISCORD_WEBHOOK_URL }}
-             anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-   ```
-
-Copy-paste templates for all of these live in [`examples/`](examples/).
+The other templates are in [`examples/`](examples/), including the scan as a step in a job of your own.
 
 ### Versioning
 
-Releases are tagged `vX.Y.Z`: a patch for fixes, a minor for new inputs or behaviour that keeps existing callers working, a major for breaking changes. The `v1` tag moves to the newest `v1.x.y`, so `@v1` picks up fixes without breaking you. Pin an exact tag such as `@v1.0.1`, or a commit SHA, if nothing should change under you. The composite action checks out its own scripts at the same ref you pin, so a pinned caller is reproducible.
+Releases are tagged `vX.Y.Z`: a patch for fixes, a minor for something new that keeps existing callers working, a major for anything that can change the result of your runs. The tag `v2` moves to the newest `v2.x.y`. Pin an exact tag or a commit if nothing should change under you: the workflows always use the scripts of the version you call.
 
 ## Features (built)
 
-### Scanners
+### The scan
 
-- **Gitleaks**: hardcoded secrets in the working tree and history, on every push and pull request.
-- **Semgrep**: pattern-based SAST using the `auto` ruleset.
-- **Trivy**: dependency CVEs, IaC and configuration misconfigurations, and license findings, counted separately.
+| Check | What it looks at | Raises the alarm |
+| --- | --- | --- |
+| Keys | Every commit, also what was deleted later | For a key that looks real, on every run. A guess in a test or an example is only listed |
+| Packages | Known holes in what you depend on | On the weekly run, for a high or critical hole that has a fix |
+| Code | Patterns that are often a mistake | Never. Most of these are false alarms, so they are hints in the report |
+| Settings | Workflows, containers, infrastructure files | Never, listed as hints |
+| AI review | The code that changed, with the files around it | For a high or critical finding |
+| Quality counts | Lint, formatting, complex functions, duplicated code, copyleft licences | Never, they are counts |
 
-### Quality and metrics
+- **It says when it could not look.** A scanner that crashed, a list it was not allowed to read or a package manager without a lock file shows up as "could not look" with the reason, never as zero. For keys, packages, code, settings and the AI review that raises the alarm too.
+- **New or old.** Code and settings hints say whether the line changed in this pull request, this push or this week.
+- **The AI review reads each change once**, in its pull request or on the weekly run, whichever your repository uses. A second pass tries to prove every finding wrong and drops what does not hold. Each run has a limit and prints what it cost.
+- **Public repositories stay discreet.** Holes in packages and AI findings appear as a number on the public pages. The details go to the Security tab and to Discord.
 
-- **Per-language linters, auto-detected**: ESLint (JS/TS, when an ESLint config exists), ruff lint and format check (Python), `cargo fmt --check` and `cargo clippy -D warnings` (Rust), `dotnet format --verify-no-changes` (.NET). Skipped silently when the language is not present.
-- **Complexity hotspots**: lizard flags functions with cyclomatic complexity of 15 or more.
-- **Duplication detection**: jscpd reports duplicated code blocks across the repository.
-- **Performance signals**: each scanner stage is timed; the embed shows the 3 slowest stages.
+### The updates
 
-### Reporting and gating
-
-- **One Discord embed per run** when a webhook is set: severity colouring (green when clean, yellow on findings, orange above 10, red on a Gitleaks hit), per-scanner, per-linter, metrics and performance sections, and links to the workflow run and pull request. It is posted on every run, clean ones included, so reviewers can see the bot executed.
-- **Optional Claude review**: on pull requests, Claude Sonnet reviews the diff for logic issues scanners miss; gated on `ANTHROPIC_API_KEY`. The first five critical or high findings appear in the Discord embed with file, line and title.
-- **Raw reports kept**: each run uploads per-scanner reports as a workflow artifact with 14-day retention.
-- **Composite action only**: SARIF upload of Gitleaks, Semgrep and Trivy findings to GitHub code scanning (Security tab and inline pull request annotations), and a `fail-on` severity gate. Detected secrets always count as critical, and a findings-by-severity table is written to the job summary.
-- **Reusable workflow only**: an opt-in `style_check` that fails the run when an em dash is introduced in the change set. It is off by default.
+- **Merged when all of this is true**: it comes from Dependabot and nobody added to it, every step is a patch or a minor, every version it brings is at least 7 days old and comes from the usual registry, none is reported as malicious or adds an install script, and your own tests passed on exactly that commit.
+- **Listed for you when not**, with the reason. So are packages with a newer major version, which Dependabot is told not to propose.
+- npm and Cargo are checked today. Updates of anything else are listed for you.
 
 ## Inputs and secrets
 
-### Composite action inputs
+### `scan.yml` and the action
 
-| Input | Default | Description |
+| `scan.yml` | Action | Default | Meaning |
+| --- | --- | --- | --- |
+| `fail_on` | `fail-on` | `auto` | When the run goes red. `auto`: whenever something needs you. `none`: never. `low`, `medium`, `high`, `critical`: any security finding that serious |
+| `upload_sarif` | `upload-sarif` | `false` | Also list every scanner finding in the Security tab. Needs `security-events: write` |
+| `style_check` | `style-check` | `false` | Also fail when a change adds an em dash |
+| `node_version` | `node-version` | `24` | Node.js version for the ESLint of your project |
+| | `report-name` | `securecheck-reports` | Name of the download with the full reports |
+
+| `scan.yml` secret | Action input | Required | Used for |
+| --- | --- | --- | --- |
+| `DISCORD_WEBHOOK_URL` | `discord-webhook` | no | A message when something needs you |
+| `ANTHROPIC_API_KEY` | `anthropic-api-key` | no | The AI review, paid for by that account |
+
+| Permission | Needed | Without it |
 | --- | --- | --- |
-| `fail-on` | `none` | Minimum severity that fails the build: `none`, `low`, `medium`, `high`, `critical`. Secrets always count as critical |
-| `upload-sarif` | `true` | Upload SARIF to GitHub code scanning (needs `security-events: write`) |
-| `run-claude` | `auto` | Optional Claude PR review: `auto` (pull requests with a key), `true` or `false` |
-| `node-version` | `20` | Node.js version for JS/TS tooling |
-| `python-version` | `3.11` | Python version for Semgrep, ruff and lizard |
-| `dotnet-version` | `10.0.x` | .NET SDK version (only used when a .NET project is detected) |
-| `gitleaks-version` | `8.24.3` | Pinned Gitleaks release |
-| `anthropic-api-key` | empty | Enables the Claude review when set |
-| `discord-webhook` | empty | Enables Discord notifications when set |
+| `contents: read` | always | The run cannot read the code |
+| `vulnerability-alerts: read` | recommended | Lock files are read with Trivy instead, and packages without a lock file are "could not look" |
+| `security-events: write` | public repository with the AI review, or `upload_sarif` | AI findings only reach Discord |
 
-### Reusable workflow inputs and secrets
+### `updates.yml`
 
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `node_version` | `20` | Node version for ESLint and jscpd |
-| `python_version` | `3.11` | Python version for ruff |
-| `dotnet_version` | `10.0.x` | .NET SDK for `dotnet format` |
-| `style_check` | `false` | Opt-in house-style gate (fails on an introduced em dash) |
+| `tests` | `ci.yml` | The workflow that tests your pull requests |
+| `jobs` | empty | Jobs of it that must have passed. Empty: all of them, and none skipped |
+| `trial` | `false` | Only say what would be merged |
 
-| Secret | Required | Used for |
-| --- | --- | --- |
-| `DISCORD_WEBHOOK_URL` | no | Posting the run summary embed; omit to skip the Discord post |
-| `ANTHROPIC_API_KEY` | no | The optional Claude PR review; omit to skip that step |
-
-The reusable workflow uses snake_case input names, while the composite action uses kebab-case. The reusable workflow has no `fail-on` and no SARIF upload; use the composite action for those. Its raw reports are uploaded as `security-reports`; the composite action's are `securecheck-reports`.
+It needs `contents: write`, `pull-requests: read` and `actions: read`.
 
 ## Usage
 
-- **Push to `main`**: the scans run and, when a webhook is set, a single embed is posted with per-scanner counts and a link to the workflow run.
-- **Pull request**: the same pipeline runs, the embed is posted whether clean or not, and the optional Claude review runs (pushes skip it to save API calls).
-- **Failure gate** (composite action): by default SecureCheck reports without failing (`fail-on: none`). Set `fail-on` to `low`, `medium`, `high` or `critical` to fail the run when a finding meets or exceeds that severity.
-- **Code scanning** (composite action): findings appear in the repository's Security tab and as inline annotations on the pull request. Set `upload-sarif: false` to turn it off.
-- **Raw reports**: every run uploads the raw JSON from each scanner, useful when you want the full picture without re-running locally.
+- **A quiet run** is green, sends nothing and says "nothing needs you" on its page.
+- **A run that needs you** is red, marks the line where it can, and sends one Discord message with what to do. With `fail-on: none` it stays green and still sends the message.
+- **The report** is on the page of the run. The download next to it has the full output of each scanner, for 14 days.
+
+### Accepting a finding
+
+A finding you looked at and accept is written down where that scanner looks for it, so the reason stays in your repository:
+
+| Finding | Where |
+| --- | --- |
+| Something that is not a key | `.gitleaks.toml`, with `[extend] useDefault = true` and an `[allowlist]` of paths or patterns |
+| A hole that does not affect you | Dismiss the alert on GitHub, with the reason |
+| A code or settings hint | A `nosemgrep` comment on the line, or `.semgrepignore` |
+| A container or infrastructure hint | `.trivyignore` |
 
 ## Project structure
 
 ```
 SecureCheck/
-  action.yml                    Composite action (SARIF upload, fail-on gate)
-  .github/
-    workflows/
-      scan.yml                  Reusable workflow
-      ci.yml                    This repo's own test run (node --test)
-      security.yml              This repo scanning itself with the reusable workflow
-    dependabot.yml              Keeps action and npm versions current
+  action.yml                The scan, as an action
+  .github/workflows/
+    scan.yml                The scan, as a whole job: checks out and calls action.yml
+    updates.yml             Goes through the Dependabot updates
+    ci.yml                  Tests, and a whole scan of a repository with known problems
+    security.yml            SecureCheck scanning itself
+    own-updates.yml         SecureCheck's own updates
   scripts/
-    embed.mjs                   Pure embed-building logic (counts, colour, fields), unit-tested
-    embed.test.mjs              node --test suite for embed.mjs
-    notify.mjs                  Entry point: reads env and Claude file, builds the embed, POSTs it
-    claude-review.mjs           Sends the PR diff to Claude and emits structured findings
-    gate.mjs                    Buckets findings by severity and enforces fail-on
-  examples/                     Copy-paste consumer workflows
-  assets/                       Banner, logo, social preview and icons
-  package.json                  @anthropic-ai/sdk dependency for the optional Claude step
-  CHANGELOG.md  ROADMAP.md  SECURITY.md  ARCHITECTURE.md  HOW_IT_WORKS.md
-  LICENSE                       AGPL v3
-  COMMERCIAL.md                 Commercial license terms
+    scan.mjs                Runs every check. parse.mjs, run.mjs, tools.mjs and changes.mjs belong to it
+    reader.mjs, pack.mjs    The AI review, and choosing what it reads
+    report.mjs              Decides what needs you, writes the page
+    discord.mjs             The message
+    updates.mjs, locks.mjs  Decides about each update, reads lock files and registries
+    versions.mjs, web.mjs   Comparing versions, asking servers
+    *.test.mjs              Tests, next to what they test
+  test/smoke.mjs            The repository with known problems
+  tools/requirements.txt    The Python scanners, pinned with checksums
+  examples/                 Workflows to copy
+  ARCHITECTURE.md  HOW_IT_WORKS.md  SECURITY.md  ROADMAP.md  CHANGELOG.md
+  LICENSE  COMMERCIAL.md
 ```
+
+`embed.mjs`, `notify.mjs` and `claude-review.mjs` are only there for callers that still use `@v1`.
 
 ## Tests
 
-The embed-building logic (`scripts/embed.mjs`) is pure and unit-tested, with no network and no real workflow run:
-
 ```bash
+npm ci --ignore-scripts
 npm test    # node --test over scripts/**/*.test.mjs
 ```
 
-CI runs the same suite on every push and pull request.
+The unit tests give each part made-up scanner output and a stand-in for GitHub and the Anthropic API. CI also runs the real scanners on a repository in which every key, hole and lint is known, and compares the result with what is in it.
 
 ## Security
 
-SecureCheck runs inside other repositories and talks to two optional third-party services (Discord and Anthropic), so its posture is documented in [SECURITY.md](SECURITY.md).
+SecureCheck runs inside other repositories, so what it can touch is written down in [SECURITY.md](SECURITY.md). In short:
 
-- The reusable workflow requests only `contents: read`. It does not push commits, edit pull requests or post comments.
-- `DISCORD_WEBHOOK_URL` is read only by the notify step and never logged. `ANTHROPIC_API_KEY` is read only by the Claude step, which is skipped when the key is empty.
-- Gitleaks runs with `--redact`. Semgrep, Trivy and Claude output is not redacted, and anyone who can download artifacts from the consumer repository can read those raw reports.
-- The pull request diff sent to Claude is verbatim and capped at 40,000 characters. Do not enable the Claude step on code you treat as confidential without reviewing Anthropic's data policy.
-- Third-party actions in `action.yml` and `scan.yml` are pinned to commit SHAs. If this repository were compromised and a consumer pinned `@main`, secrets mapped into the workflow could be exfiltrated; pin a commit SHA if that matters to you.
+- The scan can read and nothing else. Only the updates workflow can write, and it runs none of your code.
+- Each secret is given to the one step that needs it. Scanners run without any.
+- Every download is pinned: actions by commit, programs and packages by checksum.
+- With the AI review on, the code that changed and the files around it are sent to Anthropic.
 
 Report vulnerabilities by email to support@wickitlab.com, not through a public issue.
 
 ## What's not yet built
 
-- A consumer smoke fixture (intentional leaks, SAST hits and CVEs) run in this repo's own CI.
+- Updates for more package managers than npm and Cargo.
 - A GitHub Marketplace listing.
-- `fail-on` and SARIF upload in the reusable workflow (today only the composite action has them).
-- A "fail the PR on critical findings" mode on top of `fail-on`.
-- More scanners (osv-scanner, kubesec), Slack or Teams posting alongside Discord, a Markdown PR comment alongside the Discord embed, and a re-run knob to refresh a stale Trivy database.
-- The `@anthropic-ai/sdk` dependency is not locked (no committed `package-lock.json`).
+- A first AI review of a whole repository. Today it reads what changes.
+- Newer versions of the scanners themselves are put in by hand.
 
 ## License
 

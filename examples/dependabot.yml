@@ -1,0 +1,26 @@
+# One pull request a month with everything small, for updates.yml to check and merge.
+# Copy this file to .github/dependabot.yml and keep the parts you use.
+version: 2
+updates:
+  - package-ecosystem: npm          # or cargo
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7               # nothing that came out this week. Security updates do not wait
+    groups:
+      small:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: '*'        # updates.yml lists these for you instead
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: quarterly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']

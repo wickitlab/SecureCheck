@@ -28,13 +28,13 @@ function files() {
 
     'package.json': JSON.stringify({ name: 'known', private: true, type: 'module', dependencies: { lodash: '4.17.20' }, devDependencies: { eslint: '10.16.0' } }),
     'eslint.config.js': "export default [{ rules: { 'no-unused-vars': 'error' } }];\n",
-    Dockerfile: 'FROM node:24\nCOPY . .\nCMD ["node", "src/server.js"]\n',
-    'src/server.js': "import { exec } from 'node:child_process';\nimport express from 'express';\nconst app = express();\napp.get('/', (req, res) => exec('ls ' + req.query.dir, (err, out) => res.send(out)));\n",
+    Dockerfile: 'FROM node:24\nCOPY . .\nCMD ["node", "src/first.js"]\n',
     'src/unused.js': 'const never = 1;\n',
     'src/branches.js': `export function branches(n) {\n${branches}\n  return '';\n}\n`,
     'src/first.js': `export function first(row) {\n  let total = 0;\n${twice}\n  return total;\n}\n`,
     'src/second.js': `export function second(row) {\n  let total = 0;\n${twice}\n  return total;\n}\n`,
-    'tool/run.py': 'import os\nx=1\n',
+    'tool/run.py': 'import os\nimport subprocess\n\ndef listing(name):\n    return subprocess.run(f"ls {name}", shell=True)\n',
+    'ruff.toml': '[lint]\nselect = ["F401"]\n',
     'crate/Cargo.toml': '[package]\nname = "known"\nversion = "0.1.0"\nedition = "2024"\n',
     'crate/src/main.rs': 'fn double(n: u32) -> u32 {\n    return n * 2;\n}\n\nfn main() {\n  println!("{}", double(2));\n}\n',
     'app/Program.cs': 'class Program\n{\nstatic void Main() { }\n}\n',
@@ -82,7 +82,7 @@ function check() {
   const lodash = of('packages').findings.filter((f) => f.name === 'lodash' && f.severity === 'high' && f.fix);
   expect('the hole in lodash, with the version that fixes it', lodash.length > 0, of('packages').findings);
   expect('the container that runs as root', of('settings').findings.some((f) => f.file === 'Dockerfile'), of('settings').findings);
-  expect('the command built from a web request', of('code').findings.some((f) => f.file === 'src/server.js'), of('code').findings);
+  expect('the shell command built from a name', of('code').findings.some((f) => f.file === 'tool/run.py'), of('code').findings);
   for (const [id, count] of Object.entries(COUNTS)) expect(`${of(id).name}: ${count}`, of(id).count === count, [of(id).count, of(id).note]);
   expect('a public page does not name the hole', !shown.includes('lodash'), 'lodash is in summary.json');
   assert.deepEqual(wrong, []);

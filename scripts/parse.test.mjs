@@ -121,6 +121,8 @@ test('clippy: a build that broke says on what', () => {
   assert.equal(p.parseClippy({ code: 101, stdout: message('error', 'cannot find type `Foo`', 'E0412'), stderr: '' }).broken, 'cannot find type `Foo`');
   const stderr = 'warning: x\nerror: failed to run custom build command for `alsa-sys v0.3.1`\n\nCaused by: ...';
   assert.match(p.parseClippy({ code: 101, stdout: '', stderr }).broken, /alsa-sys/);
+  const script = "error: failed to run custom build command for `app v0.1.0 (/home/runner/work/app)`\n\nCaused by:\n  process didn't exit successfully: `x` (exit status: 1)\n  --- stdout\n  cargo:rustc-cfg=desktop\n\n  --- stderr\n  thread 'main' panicked at build.rs:2:\n  resource path `bin/helper` doesn't exist\n  note: run with `RUST_BACKTRACE=1`\nwarning: build failed";
+  assert.equal(p.parseClippy({ code: 101, stdout: '', stderr: script }).broken, "failed to run custom build command for `app v0.1.0`: resource path `bin/helper` doesn't exist");
   assert.deepEqual(p.parseClippy({ code: 0, stdout: '', stderr: '' }), { count: 0, broken: '' });
 });
 

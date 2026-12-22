@@ -7,7 +7,7 @@
 //
 // Security checks decide whether you hear from SecureCheck (see report.mjs). Quality checks are
 // counted for the report and never raise the alarm.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { changeRange, gitIn, isFullRun, isNewLine, newCommits, readEvent } from './changes.mjs';
@@ -239,20 +239,9 @@ export function linuxLibraries(lock) {
   return [...new Set(Object.entries(LINUX_LIBRARIES).filter(([crate]) => lock.includes(`name = "${crate}"`)).flatMap(([, libs]) => libs))];
 }
 
-/** Tauri refuses to compile while the built web page is missing, so it gets an empty one. */
-function placeholderPage(ctx, dir) {
-  try {
-    const { build } = JSON.parse(text(ctx, join(dir, 'tauri.conf.json')));
-    if (typeof build?.frontendDist !== 'string' || /^https?:/.test(build.frontendDist)) return null;
-    const page = resolve(ctx.root, dir, build.frontendDist);
-    if (existsSync(page)) return null;
-    mkdirSync(page, { recursive: true });
-    writeFileSync(join(page, 'index.html'), '');
-    return page;
-  } catch {
-    return null;
-  }
-}
+// A Tauri app does not compile before its web page, helper programs and extra files are there. A lint
+// needs none of them, so for this one command they are taken out of its settings.
+const TAURI_CONFIG = JSON.stringify({ build: { frontendDist: null }, bundle: { externalBin: null, resources: null } });
 
 async function rust(ctx) {
   const dirs = outermost(ctx.files, 'Cargo.toml');
@@ -271,10 +260,8 @@ async function rust(ctx) {
       await scanner(ctx, 'sudo', ['apt-get', 'update', '-qq']);
       await scanner(ctx, 'sudo', ['apt-get', 'install', '-y', '-qq', '--no-install-recommends', ...libraries], { env: { DEBIAN_FRONTEND: 'noninteractive' } });
     }
-    const page = placeholderPage(ctx, dir);
     const done = await ctx.run('cargo', ['clippy', '--workspace', '--all-targets', '--keep-going', '--message-format', 'json', ...(lock ? ['--locked'] : [])],
-      { cwd, minutes: 15, env: { CARGO_TARGET_DIR: join(ctx.work, 'cargo') } });
-    if (page) rmSync(page, { recursive: true, force: true });
+      { cwd, minutes: 15, env: { CARGO_TARGET_DIR: join(ctx.work, 'cargo'), TAURI_CONFIG } });
     if (done.failed) throw new Error(done.failed);
     const { count, broken } = parse.parseClippy(done);
     if (broken) throw new Error(`it does not build on Linux: ${broken}`);
@@ -355,10 +342,14 @@ export async function runStep(ctx, step) {
   const seconds = Math.round((Date.now() - started) / 1000);
   for (const r of results) {
     r.seconds = seconds;
-    const said = { clean: 'nothing found', found: `${r.count} found`, blind: `could not look: ${r.why}`, skipped: `skipped, ${r.why}` }[r.state];
-    ctx.log(`${r.name}: ${said}${r.note ? ` (${r.note})` : ''}, ${seconds} s`);
+    ctx.log(`${said(r)}, ${seconds} s`);
   }
   return results;
+}
+
+function said(r) {
+  const words = { clean: 'nothing found', found: `${r.count} found`, blind: `could not look: ${r.why}`, skipped: `skipped, ${r.why}` }[r.state];
+  return `${r.name}: ${words}${r.note ? ` (${r.note})` : ''}`;
 }
 
 /** Semgrep and Clippy keep every core busy, so they take turns while the light checks run beside them. */
@@ -378,6 +369,7 @@ export async function runAll(ctx, steps = STEPS) {
     results.push(lost.length === sources.length
       ? blind('settings', lost[0].why)
       : looked('settings', ctx.settings, { note: lost.length ? `only in part: ${lost[0].why}` : '' }));
+    ctx.log(said(results.at(-1)));
   }
   const order = Object.keys(CHECKS);
   return results.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
