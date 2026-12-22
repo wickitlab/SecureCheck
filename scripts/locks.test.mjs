@@ -112,7 +112,7 @@ const site = (pages) => {
 
 test('what is known about a version, asked once per package', async () => {
   const { asked, registry: reg } = site({
-    'https://registry.npmjs.org/@s%2fa': JSON.stringify({
+    'https://registry.npmjs.org/%40s%2Fa': JSON.stringify({
       time: { '1.0.0': '2026-01-01T00:00:00Z' },
       versions: { '1.0.0': { scripts: { test: 'x', prepare: 'x' } }, '1.0.1': { scripts: { postinstall: 'node x.js' }, deprecated: 'use 1.0.2' }, '1.0.2': { deprecated: '' } },
     }),
@@ -127,6 +127,9 @@ test('what is known about a version, asked once per package', async () => {
   assert.equal(await reg.latest({ kind: 'crate', name: 'serde' }), '1.0.9+spec-1.1.0');
   assert.equal(asked.length, 2);
   await assert.rejects(reg.facts({ kind: 'npm', name: 'gone', version: '1.0.0' }), /registry\.npmjs\.org answered 404 for gone/);
+  // Whatever a lock file calls a package, it stays one part of the address.
+  for (const kind of ['npm', 'crate']) await assert.rejects(reg.facts({ kind, name: 'a/../../b?c', version: '1.0.0' }), /answered 404/);
+  assert.deepEqual(asked.slice(-2).map((url) => url.split('/').at(-1)), Array(2).fill('a%2F..%2F..%2Fb%3Fc'));
 });
 
 test('only a report of malice counts, not every known hole', async () => {

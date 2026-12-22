@@ -64,8 +64,8 @@ export function added(before, after) {
 
 export function crateIndexUrl(name) {
   const n = name.toLowerCase();
-  const dir = n.length < 3 ? n.length : n.length === 3 ? `3/${n[0]}` : `${n.slice(0, 2)}/${n.slice(2, 4)}`;
-  return `https://index.crates.io/${dir}/${n}`;
+  const folders = n.length < 3 ? [n.length] : n.length === 3 ? [3, n[0]] : [n.slice(0, 2), n.slice(2, 4)];
+  return `https://index.crates.io/${[...folders, n].map((part) => encodeURIComponent(part)).join('/')}`;
 }
 
 const UNKNOWN = { published: null, withdrawn: '', deprecated: false, script: false };
@@ -81,7 +81,7 @@ export function registry(how = {}) {
     if (!cache.has(key)) cache.set(key, load());
     return cache.get(key);
   };
-  const npmUrl = (name) => `https://registry.npmjs.org/${name.replace('/', '%2f')}`;
+  const npmUrl = (name) => `https://registry.npmjs.org/${encodeURIComponent(name)}`;
   // The document of a popular package is many megabytes, so only what is asked for is kept.
   const npm = (name) => once(`npm ${name}`, async () => {
     const { time = {}, versions = {} } = await (await get(npmUrl(name))).json();

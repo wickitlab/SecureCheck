@@ -24,8 +24,10 @@ test('Python is started away from the repository, which may hold a venv.py of it
   const dir = mkdtempSync(join(tmpdir(), 'tools-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const calls = [];
-  await installPython('/action', dir, async (cmd, args, { cwd }) => (calls.push([cmd, args[0], cwd]), { code: 0 }));
+  let pip;
+  await installPython('/action', dir, async (cmd, args, { cwd }) => (calls.push([cmd, args[0], cwd]), (pip = args), { code: 0 }));
   assert.deepEqual(calls, [['python3', '-I', dir], [join(dir, 'python', 'bin', 'pip'), 'install', dir]]);
+  assert.ok(pip.includes('--require-hashes') && pip.includes('--no-deps'));
   await assert.rejects(installPython('/action', dir, async () => ({ code: 1, stderr: 'noise\nno space left\n' })), /^Error: no space left$/);
 });
 

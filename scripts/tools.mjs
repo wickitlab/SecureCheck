@@ -53,8 +53,9 @@ export async function installPython(source, dir, start = run) {
   mkdirSync(dir, { recursive: true });
   const steps = [
     ['python3', ['-I', '-m', 'venv', venv]],
+    // The file names every package, so pip only fetches them and works nothing out by itself.
     [join(venv, 'bin', 'pip'), ['install', '--quiet', '--disable-pip-version-check', '--only-binary', ':all:',
-      '--require-hashes', '-r', join(source, 'tools', 'requirements.txt')]],
+      '--no-deps', '--require-hashes', '-r', join(source, 'tools', 'requirements.txt')]],
   ];
   for (const [cmd, args] of steps) {
     const done = await start(cmd, args, { cwd: dir });

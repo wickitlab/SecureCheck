@@ -72,9 +72,11 @@ caller's updates.yml, on a schedule, from the main branch
 Dependabot moves the last two. The first two are moved by hand. For the Python tools, change `requirements.in` and run this in `tools/`, with a date a week ago:
 
 ```bash
-uv pip compile requirements.in -o requirements.txt --generate-hashes --only-binary :all: \
+uv pip compile requirements.in --override overrides.txt -o requirements.txt --generate-hashes --only-binary :all: \
   --python-version 3.13 --python-platform x86_64-manylinux_2_34 --exclude-newer <date>
 ```
+
+`overrides.txt` holds a version that is newer than the one a scanner asks for, for when that one has a known hole.
 
 The scan's rules and lists are not pinned: Semgrep's rules, Trivy's database and GitHub's alerts are always today's.
 
