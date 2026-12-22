@@ -58,6 +58,7 @@ const DEFAULTS = {
 async function decide(pulls, { ctx = {}, repo = {}, registry = {} } = {}) {
   const all = pulls.map((p, i) => ({ ...DEFAULTS, ...p, number: i + 1, sha: `head${i + 1}` }));
   const merges = [];
+  const deleted = [];
   const looks = {};
   const pull = (p) => ({
     number: p.number, title: p.title, html_url: `https://github.com/o/r/pull/${p.number}`, state: 'open', user: { login: p.user },
@@ -92,6 +93,15 @@ async function decide(pulls, { ctx = {}, repo = {}, registry = {} } = {}) {
       merges.push({ number: p.number, ...JSON.parse(options.body) });
       return p.lost ? new Response('{}', { status: 502 }) : new Response('{"merged":true}');
     }
+    const ref = /\/git\/(refs?)\/heads\/(.+)$/.exec(url.pathname);
+    if (ref) {
+      const p = all.find((x) => x.branch === ref[2]);
+      if (p.gone) return new Response('{"message":"Not Found"}', { status: 404 });
+      if (options.method === 'GET' && ref[1] === 'ref') return new Response(JSON.stringify({ object: { sha: p.moved ?? p.sha } }));
+      if (options.method !== 'DELETE' || ref[1] !== 'refs') return new Response('{"message":"Bad Request"}', { status: 400 });
+      deleted.push(merges.length ? p.branch : 'too early');
+      return p.keep ? new Response(JSON.stringify({ message: p.keep[1] }), { status: p.keep[0] }) : new Response(null, { status: 204 });
+    }
     for (const [pattern, answer] of routes) {
       const hit = pattern.exec(url.pathname);
       if (!hit) continue;
@@ -109,12 +119,12 @@ async function decide(pulls, { ctx = {}, repo = {}, registry = {} } = {}) {
     ...registry,
   };
   const { items } = await run({ gh: github({ token: 't', api: 'https://gh.test', fetch, wait: 1 }), registry: reg, repo: 'o/r', tests: 'ci.yml', jobs: [], now: NOW, ref: 'refs/heads/main', wait: 1, ...ctx });
-  return { items, merges };
+  return { items, merges, deleted };
 }
 
 const one = async (pull, more) => {
-  const { items, merges } = await decide([pull], more);
-  return { ...items[0], merged: merges.length };
+  const { items, merges, deleted } = await decide([pull], more);
+  return { ...items[0], merged: merges.length, deleted };
 };
 
 test('the lock file may be a small step ahead of the text', async () => {
@@ -130,7 +140,7 @@ test('a small update with green tests is merged, exactly the commit that was che
 test("anything that is not purely Dependabot's own is never merged", async () => {
   // These do not even show up: they are somebody's work, not updates.
   for (const pull of [{ user: 'someone' }, { fork: true }, { branch: 'feature/x' }]) {
-    assert.deepEqual(await decide([pull]), { items: [], merges: [] });
+    assert.deepEqual(await decide([pull]), { items: [], merges: [], deleted: [] });
   }
   for (const pull of [{ author: 'someone' }, { committer: 'someone' }, { verified: false }, { extra: 1 }]) {
     const { outcome, why, merged } = await one(pull);
@@ -250,6 +260,27 @@ test('nothing is merged in a trial run, or when it was not started from the main
     const { items, merges } = await decide([{}, {}], { ctx });
     assert.deepEqual([items.map((i) => i.outcome), merges], [['ready', 'waits'], []]);
   }
+});
+
+test('the branch of an update goes away with the merge', async () => {
+  for (const pull of [{}, { lost: true }]) {
+    const { outcome, why, deleted } = await one(pull);
+    assert.deepEqual([outcome, why, deleted], ['merged', '', ['dependabot/npm_and_yarn/a-1.0.1']]);
+  }
+});
+
+test('the branch stays when nothing went in, or when something was pushed to it since', async () => {
+  for (const [pull, more] of [[{}, { ctx: { trial: true } }], [{ refuse: 'no' }], [{ moved: 'other' }]]) assert.deepEqual((await one(pull, more)).deleted, []);
+});
+
+test('a branch that cannot be deleted changes nothing about the merge', async () => {
+  const said = async (pull) => {
+    const { outcome, why } = await one(pull);
+    return [outcome, why];
+  };
+  assert.deepEqual(await said({ gone: true }), ['merged', '']);
+  assert.deepEqual(await said({ keep: [422, 'Reference does not exist'] }), ['merged', '']);
+  assert.deepEqual(await said({ keep: [403, 'Not allowed'] }), ['merged', 'its branch could not be deleted (GitHub answered 403 Not allowed)']);
 });
 
 test('what could not be checked is left alone and says so', async () => {

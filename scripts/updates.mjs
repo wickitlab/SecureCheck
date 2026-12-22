@@ -191,6 +191,22 @@ export function commitTitle({ title, number }) {
   return `(chore) ${text[0].toLowerCase()}${text.slice(1)} (#${number})`;
 }
 
+/**
+ * Deletes the branch of an update that went in. GitHub does that after a person merged but not after a
+ * job did, and Dependabot only does it most of the time.
+ */
+async function deleteBranch({ branch, head }, { gh, repo }) {
+  try {
+    const { object } = await gh.get(`/repos/${repo}/git/ref/heads/${encode(branch)}`);
+    // What was pushed to it since then is nowhere else, so in that case it stays.
+    if (object.sha === head) await gh.delete(`/repos/${repo}/git/refs/heads/${encode(branch)}`);
+    return '';
+  } catch (err) {
+    // Somebody else can have been quicker.
+    return err.status === 404 || /does not exist/.test(err.message) ? '' : `its branch could not be deleted (${err.message})`;
+  }
+}
+
 async function merge(item, ctx, { method, trial }) {
   const pr = await mergeable(item.number, ctx);
   if (pr.mergeable === null) return waits('GitHub does not say yet whether it can be merged');
@@ -204,7 +220,7 @@ async function merge(item, ctx, { method, trial }) {
     const after = await ctx.gh.get(`/repos/${ctx.repo}/pulls/${item.number}`).catch(() => ({}));
     if (!after.merged) return yours(`GitHub would not merge it (${err.message})`);
   }
-  return { outcome: 'merged', why: '' };
+  return { outcome: 'merged', why: await deleteBranch(item, ctx) };
 }
 
 // ---- All of them ------------------------------------------------------------------------------
@@ -224,7 +240,7 @@ export async function run(ctx) {
   for (const pr of open) {
     if (pr.user?.login !== BOT || pr.head.repo?.id !== pr.base.repo.id || !pr.head.ref.startsWith('dependabot/')) continue;
     const verdict = await judge(pr, { ...ctx, base }).catch((err) => ({ outcome: 'broken', why: err.message }));
-    items.push({ number: pr.number, title: pr.title, url: pr.html_url, head: pr.head.sha, ...verdict });
+    items.push({ number: pr.number, title: pr.title, url: pr.html_url, branch: pr.head.ref, head: pr.head.sha, ...verdict });
   }
 
   // Two updates of one lock file were never tested together. Security first, then the oldest.

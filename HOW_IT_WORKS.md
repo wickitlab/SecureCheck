@@ -80,6 +80,8 @@ An update is merged when every line of this is true:
 5. Every version it brings, also the ones deep down, comes from the usual registry, is at least 7 days old, was not withdrawn, is not reported as malicious and has no known hole that is rated high or critical, or not rated at all. For npm two more things count: no package starts to run a script when it is installed, and its makers did not take that version back. A hole or a script your project already lived with is no reason to stop, and neither is a package that nobody looks after any more.
 6. It still fits on the main branch.
 
+After the merge its branch is deleted.
+
 Most malicious releases are found within days, which is what the 7 days are for. Two updates that change the same lock file were never tested together, so only one of them goes in per run. Security updates go first.
 
 Everything else is listed on the page of the run with the reason, next to the packages that have a newer major version. An update that only has to wait says from which day it can go in.
