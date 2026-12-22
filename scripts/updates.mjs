@@ -107,7 +107,7 @@ export async function versionsProblem(incoming, { registry: reg, now }) {
   const back = facts.filter((p) => p.takenBack);
   if (back.length) return yours(`the makers of ${list(back.map(label))} advise against using it`);
   const holed = await reg.newHoles(incoming);
-  if (holed.length) return yours(`${list(holed.map((p) => `${label(p)} (${p.hole})`))} has a known serious hole`);
+  if (holed.length) return yours(`${list(holed.map((p) => `${label(p)} (${p.hole})`))} has a known hole`);
   // A script the project ran before is no news.
   const news = (key) => facts.filter((p) => p[key] && !p.had.some((old) => old[key]));
   const scripts = [...news('script'), ...news('packedScript')];

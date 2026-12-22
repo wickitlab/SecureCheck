@@ -77,10 +77,13 @@ const UNKNOWN = { published: null, withdrawn: '', takenBack: false, script: fals
  */
 export function takenBack(versions) {
   const line = (v) => /^(?:0\.)?\d+/.exec(v)?.[0];
-  const good = Object.keys(versions).filter((v) => !versions[v].deprecated && !v.includes('-'));
+  // A trial version is easily forgotten when a line is given up, so it counts only where nothing else is.
+  const all = Object.keys(versions);
+  const full = all.filter((v) => !v.includes('-'));
+  const good = (full.length ? full : all).filter((v) => !versions[v].deprecated);
   const lines = new Set(good.map(line));
   const newest = good.sort(compareVersions).at(-1);
-  return new Set(Object.keys(versions).filter((v) => versions[v].deprecated
+  return new Set(all.filter((v) => versions[v].deprecated
     && (lines.has(line(v)) || (newest && compareVersions(v, newest) > 0))));
 }
 
@@ -126,14 +129,16 @@ export function registry(how = {}) {
     }
     return (p) => ids.get(key(p));
   };
+  const rating = (hole) => /^(low|moderate|medium|high|critical)$/i.exec(hole.database_specific?.severity)?.[0].toLowerCase();
   /** The first serious one of these holes. One that nobody rated counts as serious, to be careful. */
   const serious = async (ids) => {
-    const holes = await each(ids, (id) => once(`hole ${id}`, async () => (await get(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`)).json()));
-    const rated = holes.filter((h) => h.database_specific?.severity).map((h) => h.id);
-    return holes.find(({ aliases = [], affected = [], database_specific: { severity } = {} }) => (severity
-      ? /^(high|critical)$/i.test(severity)
+    const holes = await each(ids, (id) => once(`hole ${id}`, async () => ({ ...(await (await get(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`)).json()), id })));
+    const rated = holes.filter(rating).map((h) => h.id);
+    const hole = holes.find((h) => (rating(h)
+      ? ['high', 'critical'].includes(rating(h))
       // RustSec rates nothing. GitHub's copy of the same report does, and it is one of these as well.
-      : !aliases.some((id) => rated.includes(id)) && !affected.some((a) => a.database_specific?.informational)))?.id;
+      : !h.aliases?.some((id) => rated.includes(id)) && !h.affected?.some((a) => a.database_specific?.informational)));
+    return hole && `${hole.id}, ${rating(hole) ?? 'not rated'}`;
   };
 
   return {
@@ -161,9 +166,12 @@ export function registry(how = {}) {
 
     /** The ones with a serious `hole` that is in none of the versions the project `had`. */
     async newHoles(packages) {
-      const ids = await reports(packages.flatMap((p) => [p, ...p.had]));
+      // Not asked about: a copy from elsewhere, because its address can name a private repository, and an
+      // entry without a version, because the answer would be every hole there ever was.
+      const before = (p) => p.had.filter((old) => old.version && !old.outside);
+      const ids = await reports(packages.flatMap((p) => [p, ...before(p)]));
       const looked = await each(packages, async (p) => {
-        const known = p.had.flatMap((old) => ids(old));
+        const known = before(p).flatMap((old) => ids(old));
         return { ...p, hole: await serious(ids(p).filter((id) => !known.includes(id))) };
       });
       return looked.filter((p) => p.hole);

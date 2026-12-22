@@ -6,7 +6,7 @@ All notable changes to SecureCheck. The format is based on [Keep a Changelog](ht
 
 ### Added
 
-- An update that brings a version with a known high or critical hole is left to you, unless your project had that hole before.
+- An update that brings a version with a known hole is left to you when the hole is rated high or critical, or not rated at all, unless your project had it before.
 
 ### Fixed
 

@@ -112,7 +112,7 @@ const site = (pages) => {
 
 test('a release its makers took back is something else than one nobody looks after any more', () => {
   // A star marks a version its makers advise against.
-  const back = (list) => [...takenBack(Object.fromEntries(list.split(' ').map((v) => [v.replace('*', ''), v.endsWith('*') ? { deprecated: 'why' } : {}])))].join(' ');
+  const back = (list) => [...takenBack(Object.fromEntries(list.split(' ').map((v) => (v.endsWith('*') ? [v.slice(0, -1), { deprecated: 'why' }] : [v, {}]))))].join(' ');
   assert.equal(back('1.0.0* 2.0.0* 2.0.2*'), '', 'the whole package');
   assert.equal(back('7.1.0* 7.2.3* 8.0.0 13.0.0'), '', 'an old line');
   assert.equal(back('0.4.0* 0.4.1* 0.5.0'), '', 'an old line below 1.0.0');
@@ -123,6 +123,7 @@ test('a release its makers took back is something else than one nobody looks aft
   assert.equal(back('3.9.0 4.0.0*'), '4.0.0', 'back to the version before');
   assert.equal(back('3.9.0* 3.8.0* 2.5.0'), '3.9.0 3.8.0');
   assert.equal(back('1.0.0* 1.1.0-beta.1'), '', 'a trial version says nothing about the line');
+  assert.equal(back('1.0.0-beta.1 1.0.0-beta.2* 1.0.0-beta.3'), '1.0.0-beta.2', 'unless there is nothing else');
 });
 
 test('what is known about a version, asked once per package', async () => {
@@ -170,18 +171,32 @@ test('only a serious hole counts, and only one the project did not have', async 
   const holes = async (...packages) => (await reg.newHoles(packages)).map((p) => `${p.name} ${p.hole}`);
   assert.deepEqual(await holes(pack('a', '1.0.1', '1.0.0'), pack('b', '1.0.0'), pack('fine', '1.0.0')), []);
   assert.ok(!asked.some((url) => url.endsWith('GHSA-1')), 'nobody has to look up a hole that was there before');
-  assert.deepEqual(await holes(pack('a', '1.0.1'), pack('c', '1.0.0', '0.9.0'), pack('d', '1.0.0')), ['a GHSA-1', 'c GHSA-4', 'd GHSA-1']);
+  assert.deepEqual(await holes(pack('a', '1.0.1'), pack('c', '1.0.0', '0.9.0'), pack('d', '1.0.0')), ['a GHSA-1, high', 'c GHSA-4, critical', 'd GHSA-1, high']);
+});
+
+test('what the project had from elsewhere, or without a version, does not make a hole an old one', async () => {
+  const sent = [];
+  const { registry: reg } = site({
+    'https://api.osv.dev/v1/querybatch': ({ body }) => (sent.push(body), JSON.stringify({ results: JSON.parse(body).queries.map(() => ({ vulns: [{ id: 'GHSA-1' }] })) })),
+    'https://api.osv.dev/v1/vulns/GHSA-1': JSON.stringify({ id: 'GHSA-1', ...rated('HIGH') }),
+  });
+  const had = [{ kind: 'npm', name: 'a', version: 'https://codeload.github.com/o/private/tar.gz/abc', outside: true }, { kind: 'npm', name: 'a' }];
+  assert.deepEqual((await reg.newHoles([{ ...pack('a', '1.0.1'), had }])).map((p) => p.hole), ['GHSA-1, high']);
+  assert.deepEqual(JSON.parse(sent[0]).queries.map((q) => q.version), ['1.0.1']);
 });
 
 test('a hole without a rating counts, unless its twin has one or it is only a remark', async () => {
   const { registry: reg } = osv(
-    { 'twin 1.0.0': 'GHSA-1 RUSTSEC-1', 'alone 1.0.0': 'RUSTSEC-1', 'remark 1.0.0': 'RUSTSEC-2', 'unrated 1.0.0': 'RUSTSEC-3 X-3' },
+    { 'twin 1.0.0': 'GHSA-1 RUSTSEC-1', 'alone 1.0.0': 'RUSTSEC-1', 'remark 1.0.0': 'RUSTSEC-2', 'unrated 1.0.0': 'RUSTSEC-3 X-3', 'strange 1.0.0': 'GHSA-9' },
     {
       'GHSA-1': rated('MODERATE'), 'RUSTSEC-1': { aliases: ['CVE-1', 'GHSA-1'], affected: [{ database_specific: {} }] },
       'RUSTSEC-2': { affected: [{ database_specific: { informational: 'unmaintained' } }] }, 'RUSTSEC-3': { aliases: ['X-3'] }, 'X-3': { aliases: ['RUSTSEC-3'] },
+      // An answer in another form says nothing about how serious it is.
+      'GHSA-9': { id: undefined, message: 'moved' },
     },
   );
-  assert.deepEqual((await reg.newHoles(['twin', 'alone', 'remark', 'unrated'].map((name) => pack(name, '1.0.0')))).map((p) => p.name), ['alone', 'unrated']);
+  const found = await reg.newHoles(['twin', 'alone', 'remark', 'unrated', 'strange'].map((name) => pack(name, '1.0.0')));
+  assert.deepEqual(found.map((p) => `${p.name} ${p.hole}`), ['alone RUSTSEC-1, not rated', 'unrated RUSTSEC-3, not rated', 'strange GHSA-9, not rated']);
 });
 
 test('an answer that comes in parts is read to the end', async () => {
