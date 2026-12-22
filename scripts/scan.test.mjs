@@ -99,15 +99,16 @@ test('packages: who is asked, and when nobody could answer', () => {
   const alerts = { findings: list };
   const off = { error: 'Dependabot alerts are switched off' };
   const trivy = { packages: [], error: '' };
-  const say = (x) => { const r = scan.packagesResult({ event: 'schedule', alerts, trivy, noLock: [], ...x }); return [r.state, r.count, r.note || r.why]; };
+  const say = (x) => { const r = scan.packagesResult({ alerts, trivy, noLock: [], ...x }); return [r.state, r.count, r.note || r.why]; };
   assert.deepEqual(say({}), ['found', 1, "GitHub's alert list"]);
   assert.deepEqual(say({ trivy: { error: 'no database' } }), ['found', 1, "GitHub's alert list"]);
-  assert.deepEqual(say({ event: 'pull_request' }), ['clean', 0, 'lock files, read with Trivy']);
-  assert.match(say({ event: 'pull_request', noLock: ['NuGet'] })[2], /NuGet has no lock file and is only checked on the default branch/);
+  // A pull request does not use the list, so it never fails over it.
+  assert.deepEqual(say({ alerts: null }), ['clean', 0, 'lock files, read with Trivy']);
+  assert.deepEqual(say({ alerts: null, noLock: ['NuGet'] }), ['clean', 0, 'lock files, read with Trivy. NuGet has no lock file, so only a scan of the default branch can check it']);
   assert.deepEqual(say({ alerts: off }), ['clean', 0, 'lock files, read with Trivy']);
   assert.deepEqual(say({ alerts: off, noLock: ['NuGet'] }), ['blind', 0, "NuGet packages have no lock file to read, and GitHub's alert list is not readable (Dependabot alerts are switched off)"]);
   assert.equal(say({ alerts: off, trivy: { error: 'no database' } })[0], 'blind');
-  assert.equal(say({ event: 'pull_request', trivy: { error: 'no database' } })[0], 'blind');
+  assert.deepEqual(say({ alerts: null, trivy: { error: 'no database' } }), ['blind', 0, 'no database']);
 });
 
 test('packages without a lock file are noticed, for the managers that are in use', () => {
@@ -116,6 +117,11 @@ test('packages without a lock file are noticed, for the managers that are in use
   assert.deepEqual(scan.withoutLock(['package.json'], () => '{"name":"x","dependencies":{}}'), []);
   assert.deepEqual(scan.withoutLock(['package.json'], () => '{"devDependencies": {\n "a": "1"}}'), ['npm']);
   assert.deepEqual(scan.withoutLock(['a.csproj', 'packages.lock.json'], () => '<PackageReference'), []);
+});
+
+test('what a scanner says stays on one line of the log', () => {
+  assert.equal(scan.said(scan.blind('code', 'it broke\n::error::boo')), 'Code: could not look: it broke ::error::boo');
+  assert.equal(scan.said(scan.counted('ruff', 2, { note: '1 lint' })), 'Ruff (Python): 2 found (1 lint)');
 });
 
 test("GitHub's alert list: all pages, and a refusal in words", async () => {

@@ -156,21 +156,21 @@ export async function readAlerts({ repo, token, github: gh }) {
  * GitHub's list knows every package manager, which version fixes a hole and what you dismissed, but
  * only for the default branch. In a pull request the lock files themselves are read, with Trivy.
  */
-export function packagesResult({ event, alerts, trivy, noLock }) {
-  if (!alerts.error && event !== 'pull_request') return looked('packages', alerts.findings, { note: "GitHub's alert list" });
-  const missing = alerts.error ? `GitHub's alert list is not readable (${alerts.error})` : '';
+export function packagesResult({ alerts, trivy, noLock }) {
+  if (alerts && !alerts.error) return looked('packages', alerts.findings, { note: "GitHub's alert list" });
+  const missing = alerts && `GitHub's alert list is not readable (${alerts.error})`;
   if (trivy.error) return blind('packages', [trivy.error, missing].filter(Boolean).join('; '));
-  if (noLock.length && missing) {
-    const why = `${noLock.join(' and ')} packages have no lock file to read, and ${missing}`;
-    return blind('packages', why, { count: trivy.packages.length, findings: trivy.packages });
+  const without = noLock.join(' and ');
+  if (without && missing) {
+    return blind('packages', `${without} packages have no lock file to read, and ${missing}`, { count: trivy.packages.length, findings: trivy.packages });
   }
-  const rest = noLock.length ? `. ${noLock.join(' and ')} has no lock file and is only checked on the default branch` : '';
+  const rest = without ? `. ${without} has no lock file, so only a scan of the default branch can check it` : '';
   return looked('packages', trivy.packages, { note: `lock files, read with Trivy${rest}` });
 }
 
 async function packages(ctx) {
   const [alerts, trivy] = await Promise.all([
-    readAlerts(ctx),
+    ctx.event === 'pull_request' ? null : readAlerts(ctx),
     scanner(ctx, 'trivy', ['fs', '--quiet', '--format', 'json', '--output', join(ctx.reports, 'trivy.json'),
       '--scanners', 'vuln,misconfig,license', '--include-dev-deps', '--skip-dirs', '.securecheck',
       '--cache-dir', join(ctx.work, 'trivy-cache'), '.'], { minutes: 8, tries: 2 })
@@ -179,7 +179,7 @@ async function packages(ctx) {
   ]);
   ctx.settings.push(...trivy.settings);
   return [
-    packagesResult({ event: ctx.event, alerts, trivy, noLock: withoutLock(ctx.files, (f) => text(ctx, f)) }),
+    packagesResult({ alerts, trivy, noLock: withoutLock(ctx.files, (f) => text(ctx, f)) }),
     trivy.error ? blind('licences', trivy.error) : looked('licences', trivy.licences),
   ];
 }
@@ -347,9 +347,10 @@ export async function runStep(ctx, step) {
   return results;
 }
 
-function said(r) {
+/** One line for the log. A line of its own could be read as a command by GitHub, and some of this text is a scanner's. */
+export function said(r) {
   const words = { clean: 'nothing found', found: `${r.count} found`, blind: `could not look: ${r.why}`, skipped: `skipped, ${r.why}` }[r.state];
-  return `${r.name}: ${words}${r.note ? ` (${r.note})` : ''}`;
+  return `${r.name}: ${words}${r.note ? ` (${r.note})` : ''}`.replace(/\s+/g, ' ');
 }
 
 /** Semgrep and Clippy keep every core busy, so they take turns while the light checks run beside them. */

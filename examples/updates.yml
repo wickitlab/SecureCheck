@@ -4,7 +4,7 @@ name: Updates
 
 on:
   schedule:
-    - cron: '30 6 * * 1'
+    - cron: '30 4 * * 1'     # before the scan, so it does not report a hole that this closes
   workflow_dispatch:
     inputs:
       trial:

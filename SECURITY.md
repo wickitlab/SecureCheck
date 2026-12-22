@@ -41,7 +41,7 @@ The logs, pages and downloads of a public repository are public. Holes in packag
 
 ## What an attacker could try
 
-- **A pull request that attacks the scan.** It can put code in an ESLint setting or a build script, which then runs in a job that can only read and holds no secret. It can also break a scanner, which shows up as "could not look" and turns the run red.
+- **A pull request from a fork that attacks the scan.** It can put code in an ESLint setting or a build script, which then runs in a job that can only read and holds no secret. It can also break a scanner, which shows up as "could not look".
 - **A pull request that talks to the AI.** Text in code can try to convince the reader that nothing is wrong. It can only hide a finding that way: the answer is a list with fixed fields, and nothing acts on it.
 - **A bad release of a package.** The updates wait 7 days, check for reports and refuse new install scripts. A release that stays unnoticed for longer than that gets through, as it would with a person.
 - **A pull request dressed up as Dependabot's.** The author, the signature of GitHub, the branch and the number of commits all have to match, and it has to come from the repository itself.
@@ -49,6 +49,7 @@ The logs, pages and downloads of a public repository are public. Holes in packag
 
 ## Known limits
 
+- ESLint plugins and Rust build scripts of your project run in the same job as the two secrets, when they are set. They are not handed over, but a malicious package that runs there could still find them. Use an API key made for this alone, with a spending limit.
 - Semgrep's rules and Trivy's database are downloaded fresh on every run and are not pinned.
 - Text in a public report is cleaned of markup, but the file names and messages of a scanner come from the code it read.
 - The AI review reads what changed. Code from before it was switched on has not been read.

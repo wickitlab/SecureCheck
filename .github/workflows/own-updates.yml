@@ -3,7 +3,7 @@ name: Own updates
 # SecureCheck's own dependencies, handled by the workflow its users call.
 on:
   schedule:
-    - cron: '30 6 * * 1'
+    - cron: '30 4 * * 1'
   workflow_dispatch:
     inputs:
       trial:
