@@ -2,6 +2,12 @@
 
 All notable changes to SecureCheck. The format is based on [Keep a Changelog](https://keepachangelog.com/), and versions follow [semantic versioning](https://semver.org/).
 
+## [2.1.1] - 2026-12-22
+
+### Security
+
+- Semgrep decides with the package `wcmatch` which files a rule is for. The version it asks for has two known holes, where matching a crafted file name can take minutes. The scan now brings a newer one.
+
 ## [2.1.0] - 2026-12-22
 
 ### Added

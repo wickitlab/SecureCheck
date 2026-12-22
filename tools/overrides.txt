@@ -1,3 +1,8 @@
-# Semgrep asks for exactly mcp 1.29.0, which has known holes. It loads that package when it starts,
-# but a scan never uses it. Take this line out once Semgrep moves on by itself.
+# Versions newer than the ones Semgrep asks for, because those have known holes. Take a line out once
+# Semgrep moves on by itself.
+
+# It asks for exactly 1.29.0. It loads this package when it starts, but a scan never uses it.
 mcp==1.30.0
+# It asks for 8.x, where a crafted file name can take minutes. It uses it to see which files a rule is
+# for, and 13 gives the same answers.
+wcmatch==13.0.1
