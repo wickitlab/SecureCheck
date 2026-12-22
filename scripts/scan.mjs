@@ -50,12 +50,12 @@ async function scanner(ctx, name, args, { cwd = ctx.root, ok = [0], tries = 1, .
   if (!done.failed && ok.includes(done.code)) return done;
   // The ones that fetch their rules from the internet get a second chance before they count as blind.
   if (tries > 1 && !done.failed) return scanner(ctx, name, args, { cwd, ok, tries: tries - 1, ...opts });
-  throw new Error(done.failed || parse.lastLine(done.stderr) || `${name} stopped with code ${done.code}`);
+  throw new Error(`${name}: ${done.failed || parse.lastLine(done.stderr) || `it stopped with code ${done.code}`}`);
 }
 
 function readReport(ctx, file) {
   const path = join(ctx.reports, file);
-  if (!existsSync(path)) throw new Error('it wrote no report');
+  if (!existsSync(path)) throw new Error(`${file} was never written`);
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
@@ -135,11 +135,24 @@ const MANAGERS = [
   { name: 'Go', used: /(^|\/)go\.mod$/, inside: /require/, lock: /(^|\/)go\.mod$/ },
 ];
 
-/** Package managers this repository uses but keeps no lock file for. */
-export function withoutLock(files, read) {
-  return MANAGERS
-    .filter((m) => files.some((f) => m.used.test(f) && !parse.isGeneratedPath(f) && m.inside.test(read(f))) && !files.some((f) => m.lock.test(f)))
-    .map((m) => m.name);
+const folder = (file) => file.slice(0, file.lastIndexOf('/') + 1);
+
+/**
+ * Which package managers this repository uses, and where it does so without a lock file. A lock file
+ * counts for its own folder and the ones below it. A requirements.txt is one when it names exact versions.
+ */
+export function packagesHere(files, read) {
+  const used = [];
+  const unlocked = [];
+  for (const m of MANAGERS) {
+    const places = files.filter((f) => m.used.test(f) && !parse.isGeneratedPath(f) && !parse.isTestPath(f) && m.inside.test(read(f))).map(folder);
+    if (!places.length) continue;
+    used.push(m.name);
+    const locks = files.filter((f) => m.lock.test(f) && (!/requirements[^/]*$/.test(f) || /^[^#\n]*==/m.test(read(f)))).map(folder);
+    const open = [...new Set(places.filter((p) => !locks.some((l) => p.startsWith(l))))];
+    if (open.length) unlocked.push(locks.length ? `${m.name} in ${open[0] || 'the root'}${open.length > 1 ? ` and ${open.length - 1} more` : ''}` : m.name);
+  }
+  return { used, unlocked };
 }
 
 export async function readAlerts({ repo, token, github: gh }) {
@@ -156,16 +169,17 @@ export async function readAlerts({ repo, token, github: gh }) {
  * GitHub's list knows every package manager, which version fixes a hole and what you dismissed, but
  * only for the default branch. In a pull request the lock files themselves are read, with Trivy.
  */
-export function packagesResult({ alerts, trivy, noLock }) {
+export function packagesResult({ alerts, trivy, here: { used, unlocked } }) {
   if (alerts && !alerts.error) return looked('packages', alerts.findings, { note: "GitHub's alert list" });
   const missing = alerts && `GitHub's alert list is not readable (${alerts.error})`;
   if (trivy.error) return blind('packages', [trivy.error, missing].filter(Boolean).join('; '));
-  const without = noLock.join(' and ');
-  if (without && missing) {
-    return blind('packages', `${without} packages have no lock file to read, and ${missing}`, { count: trivy.packages.length, findings: trivy.packages });
-  }
-  const rest = without ? `. ${without} has no lock file, so only a scan of the default branch can check it` : '';
-  return looked('packages', trivy.packages, { note: `lock files, read with Trivy${rest}` });
+  if (!used.length && !trivy.lists.length) return skipped('packages', 'no packages');
+  const without = unlocked.join(' and ');
+  const unread = without ? `no lock file for ${without}` : trivy.lists.length ? '' : 'Trivy could not read the lock files';
+  if (unread && missing) return blind('packages', `${unread}, and ${missing}`, { count: trivy.packages.length, findings: trivy.packages });
+  const rest = unread && `${unread}, so only a scan of the default branch can check that`;
+  if (!trivy.lists.length) return skipped('packages', rest);
+  return looked('packages', trivy.packages, { note: `lock files, read with Trivy${rest && `. There is ${rest}`}` });
 }
 
 async function packages(ctx) {
@@ -175,26 +189,30 @@ async function packages(ctx) {
       '--scanners', 'vuln,misconfig,license', '--include-dev-deps', '--skip-dirs', '.securecheck',
       '--cache-dir', join(ctx.work, 'trivy-cache'), '.'], { minutes: 8, tries: 2 })
       .then(() => parse.parseTrivy(readReport(ctx, 'trivy.json')))
-      .catch((err) => ({ error: err.message, settings: [], licences: [] })),
+      .catch((err) => ({ error: err.message, settings: [] })),
   ]);
   ctx.settings.push(...trivy.settings);
   return [
-    packagesResult({ alerts, trivy, noLock: withoutLock(ctx.files, (f) => text(ctx, f)) }),
+    packagesResult({ alerts, trivy, here: packagesHere(ctx.files, (f) => text(ctx, f)) }),
     trivy.error ? blind('licences', trivy.error) : looked('licences', trivy.licences),
   ];
 }
 
 // ---- Quality ----------------------------------------------------------------------------------
 
+// For a project that has a lock file of theirs but does not say which version it uses.
+const PNPM = 'pnpm@10.34.10';
+const YARN = 'yarn@1.22.22';
+
 /** How to run a project's own ESLint, by its lock file. Install scripts stay off. */
 export function eslintCommands(files, manifest) {
   const lint = ['eslint', '.', '--ignore-pattern', '.securecheck/**', '--format', 'json', '--output-file'];
   if (files.includes('pnpm-lock.yaml')) {
-    const pnpm = /^pnpm@[\d.]+/.exec(manifest.packageManager ?? '')?.[0] ?? 'pnpm@10';
+    const pnpm = /^pnpm@[\d.]+/.exec(manifest.packageManager ?? '')?.[0] ?? PNPM;
     return { install: ['npx', '--yes', pnpm, 'install', '--frozen-lockfile', '--ignore-scripts'], lint: ['npx', '--yes', pnpm, 'exec', ...lint] };
   }
   if (files.includes('yarn.lock')) {
-    return { install: ['npx', '--yes', 'yarn', 'install', '--frozen-lockfile', '--ignore-scripts'], lint: ['npx', '--no-install', ...lint] };
+    return { install: ['npx', '--yes', YARN, 'install', '--frozen-lockfile', '--ignore-scripts'], lint: ['npx', '--no-install', ...lint] };
   }
   const install = files.includes('package-lock.json') ? ['npm', 'ci'] : ['npm', 'install'];
   return { install: [...install, '--ignore-scripts', '--no-audit', '--no-fund'], lint: ['npx', '--no-install', ...lint] };
@@ -315,7 +333,8 @@ export function emDashes(diff) {
 
 async function style(ctx) {
   if (!ctx.style) return [];
-  const { base } = changeRange(ctx, ctx.git);
+  const { base, error } = ctx.range;
+  if (error) throw new Error(error);
   const found = emDashes(ctx.git('diff', '--unified=0', base, 'HEAD', '--', '.', ':!*.lock', ':!*.svg', ':!*.min.*', ':!**/vendor/**', ':!**/dist/**'));
   return [counted('style', found.length, { note: [...new Set(found)].slice(0, 5).join(', ') })];
 }
@@ -363,29 +382,25 @@ export async function runAll(ctx, steps = STEPS) {
     return done;
   };
   const results = (await Promise.all([lane(heavy), lane(light)])).flat();
-  // Two scanners look at settings. It is only blind when neither of them could look.
-  const sources = [results.find((r) => r.id === 'code'), results.find((r) => r.id === 'licences')].filter(Boolean);
+  // Semgrep and Trivy both look at settings, each at files of its own. With one of them gone the list may
+  // still hold something, but it is no longer the whole picture.
+  const sources = results.filter((r) => r.id === 'code' || r.id === 'licences');
   if (sources.length) {
-    const lost = sources.filter((r) => r.state === 'blind');
-    results.push(lost.length === sources.length
-      ? blind('settings', lost[0].why)
-      : looked('settings', ctx.settings, { note: lost.length ? `only in part: ${lost[0].why}` : '' }));
+    const lost = sources.find((r) => r.state === 'blind');
+    results.push(lost
+      ? blind('settings', lost.why, { count: ctx.settings.length, findings: ctx.settings })
+      : looked('settings', ctx.settings));
     ctx.log(said(results.at(-1)));
   }
   const order = Object.keys(CHECKS);
   return results.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
 }
 
-function markNew(results, ctx) {
-  try {
-    const { base, label } = changeRange(ctx, ctx.git);
-    const commits = newCommits(base, ctx.git);
-    for (const r of results.filter((x) => x.id === 'code' || x.id === 'settings')) {
-      for (const f of r.findings.slice(0, 300)) f.isNew = isNewLine(f, commits, ctx.git);
-    }
-    return label;
-  } catch {
-    return '';
+function markNew(results, { range, git }) {
+  if (range.error) return;
+  const commits = newCommits(range.base, git);
+  for (const r of results.filter((x) => x.id === 'code' || x.id === 'settings')) {
+    for (const f of r.findings.slice(0, 300)) f.isNew = isNewLine(f, commits, git);
   }
 }
 
@@ -409,8 +424,6 @@ async function main() {
     root, reports, work, git, run, repo,
     owner: repo.split('/')[0],
     event: env.GITHUB_EVENT_NAME,
-    baseRef: env.GITHUB_BASE_REF,
-    before: payload.before,
     style: env.STYLE_CHECK === 'true',
     token: env.ALERTS_TOKEN,
     github: github({ token: env.ALERTS_TOKEN, api: env.GITHUB_API_URL }),
@@ -420,7 +433,10 @@ async function main() {
     log: console.log,
   };
   const isPublic = await visibility(payload, ctx);
+  ctx.range = await changeRange({ ...ctx, ref: env.GITHUB_REF, baseRef: env.GITHUB_BASE_REF, before: payload.before }, git)
+    .catch((err) => ({ error: `it is not clear what changed: ${parse.lastLine(err.message)}` }));
   const checks = await runAll(ctx);
+  markNew(checks, ctx);
   const results = {
     version: 2,
     repo,
@@ -428,7 +444,7 @@ async function main() {
     sha: git('rev-parse', 'HEAD').trim(),
     event: ctx.event,
     full: isFullRun(ctx.event),
-    since: markNew(checks, ctx),
+    range: ctx.range,
     at: new Date().toISOString(),
     checks,
   };

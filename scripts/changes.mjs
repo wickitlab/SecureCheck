@@ -1,4 +1,5 @@
-// What changed: the commits of a pull request or a push, or the last days on a scheduled run.
+// What changed: the commits of a pull request or a push, or what came in during the last days on a
+// scheduled run.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -21,23 +22,40 @@ export function readEvent(path = process.env.GITHUB_EVENT_PATH) {
   }
 }
 
-/** @returns {{base: string, label: string}} `base` is the commit (or the empty tree) to compare with. */
-export function changeRange({ event, baseRef = '', before = '', now = Date.now() }, git) {
+/** @returns {Promise<{base: string, label: string}>} `base` is the commit (or the empty tree) to compare with. */
+export async function changeRange({ event, baseRef = '', before = '', ref = '', repo, github, now = Date.now() }, git) {
   if (event === 'pull_request') {
     // A name starting with "-" would be read by git as an option, so only a plain ref name is used.
     if (!REF.test(baseRef)) throw new Error('unexpected base branch name');
     return { base: git('merge-base', `origin/${baseRef}`, 'HEAD').trim(), label: 'this pull request' };
   }
-  if (event === 'push') {
-    const known = /^[0-9a-f]{40}$/.test(before) && !/^0+$/.test(before) && commitExists(before, git);
-    return { base: known ? before : parentOf('HEAD', git), label: 'this push' };
-  }
-  const since = new Date(now - DAYS * 86_400_000).toISOString();
-  const old = git('rev-list', '-1', '--first-parent', `--before=${since}`, 'HEAD').trim();
-  return { base: old || EMPTY_TREE, label: `the last ${DAYS} days` };
+  if (event === 'push') return { base: exists(before, git) ? before : parentOf('HEAD', git), label: 'this push' };
+
+  const since = now - DAYS * 86_400_000;
+  const base = (await cameIn({ ref, repo, github, since }, git).catch(() => '')) || writtenBefore(since, git);
+  return { base, label: `the last ${DAYS} days` };
 }
 
-function commitExists(sha, git) {
+/**
+ * Where the branch stood before the first push of those days, by GitHub's own clock. The date in a commit
+ * is when it was made, and one that lay on a laptop for two weeks would be taken for an old one.
+ */
+async function cameIn({ ref, repo, github, since }, git) {
+  if (!ref.startsWith('refs/heads/')) return '';
+  const pushes = await github.all(`/repos/${repo}/activity?ref=${encodeURIComponent(ref)}&time_period=month&per_page=100`);
+  if (!pushes.length) return '';
+  const [first] = pushes.filter((p) => Date.parse(p.timestamp) >= since).sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+  if (!first) return git('rev-parse', 'HEAD').trim();
+  return exists(first.before, git) ? first.before : '';
+}
+
+/** The same by the dates in the commits, for a branch that is new or whose pushes cannot be listed. */
+function writtenBefore(since, git) {
+  return git('rev-list', '-1', '--first-parent', `--before=${new Date(since).toISOString()}`, 'HEAD').trim() || EMPTY_TREE;
+}
+
+function exists(sha, git) {
+  if (!/^[0-9a-f]{40}$/.test(sha) || /^0+$/.test(sha)) return false;
   try {
     git('cat-file', '-e', `${sha}^{commit}`);
     return true;

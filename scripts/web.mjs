@@ -19,6 +19,8 @@ export function github({ token, api = 'https://api.github.com', ...how }) {
   async function send(url, { method = 'GET', body, accept = 'application/vnd.github+json' } = {}) {
     const res = await ask(url, {
       ...how,
+      // An answer can get lost on the way back. Asking again is fine, doing something twice is not.
+      ...(method !== 'GET' && { tries: 1 }),
       method,
       headers: { authorization: `Bearer ${token}`, accept, 'x-github-api-version': '2022-11-28' },
       ...(body && { body: JSON.stringify(body) }),

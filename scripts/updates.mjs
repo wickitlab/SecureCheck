@@ -77,8 +77,13 @@ export function testsProblem({ run, jobs, wanted, now }) {
   const red = jobs.filter((j) => !fine(j));
   if (red.length || !fine(run)) return yours(`its tests failed${red.length ? ` (${list(red.map((j) => j.name))})` : ''}`);
   // A job that was skipped looks as green as one that passed, so it is asked for by name, or none may be.
+  // One that runs several times ("test (22)", "test (24)") goes by its plain name.
+  const passed = (name) => {
+    const mine = jobs.filter((j) => j.name === name || j.name.startsWith(`${name} (`));
+    return mine.length > 0 && mine.every((j) => j.conclusion === 'success');
+  };
   const idle = wanted.length
-    ? wanted.filter((name) => !jobs.some((j) => j.name === name && j.conclusion === 'success'))
+    ? wanted.filter((name) => !passed(name))
     : jobs.filter((j) => j.conclusion !== 'success').map((j) => j.name);
   if (idle.length || !jobs.length) return yours(`not every test ran${idle.length ? ` (${list(idle)})` : ''}`);
   const days = Math.floor((now - Date.parse(run.created_at)) / DAY);
@@ -92,13 +97,19 @@ export function testsProblem({ run, jobs, wanted, now }) {
 export async function versionsProblem(incoming, { registry: reg, now }) {
   const outside = incoming.filter((p) => p.outside);
   if (outside.length) return yours(`${list(outside.map(label))} does not come from the usual registry`);
-  const scripts = incoming.filter((p) => p.newScript);
-  if (scripts.length) return yours(`${list(scripts.map(label))} brings a script that runs when it is installed`);
   const reported = await reg.malicious(incoming);
   if (reported.length) return yours(`${list(reported.map(label))} is reported as malicious`);
-  const facts = await each(incoming, async (p) => ({ ...p, ...(await reg.facts(p)) }));
+  const facts = await each(incoming, async (p) => ({
+    ...p, ...(await reg.facts(p)), had: await Promise.all(p.had.map((version) => reg.facts({ ...p, version }))),
+  }));
   const withdrawn = facts.find((p) => p.withdrawn);
   if (withdrawn) return yours(`${label(withdrawn)} ${withdrawn.withdrawn}`);
+  // What the project already lived with is no news: a script it ran before, a line nobody looks after any more.
+  const news = (key) => facts.filter((p) => p[key] && !p.had.some((old) => old[key]));
+  const scripts = news('script');
+  if (scripts.length) return yours(`${list(scripts.map(label))} brings a script that runs when it is installed`);
+  const against = news('deprecated');
+  if (against.length) return yours(`the makers of ${list(against.map(label))} advise against using it`);
   const undated = facts.find((p) => !p.published);
   if (undated) return yours(`nobody says when ${label(undated)} came out`);
   const newest = facts.sort((a, b) => Date.parse(b.published) - Date.parse(a.published))[0];
@@ -144,11 +155,19 @@ export async function judge(pr, ctx) {
   if (untested) return untested;
 
   const { merge_base_commit: start } = await gh.get(`/repos/${repo}/compare/${encodeURIComponent(base)}...${head}?per_page=1`);
-  const incoming = (await each(locks, async ({ filename }) => {
+  const pinned = await each(locks, async ({ filename }) => {
     const [before, after] = await Promise.all([start.sha, head].map((ref) => gh.file(`/repos/${repo}/contents/${encode(filename)}?ref=${ref}`)));
-    return added(readLock(filename, before), readLock(filename, after));
-  })).flat();
-  const doubtful = await versionsProblem(incoming, ctx);
+    return { filename, before: readLock(filename, before), after: readLock(filename, after) };
+  });
+  // Nothing new in a file that could not be read is not the same as nothing new.
+  const unread = pinned.find((l) => !l.before.size || !l.after.size);
+  if (unread) return yours(`${unread.filename} is written in a form that is not known here`);
+  // The lock file can be ahead of the text: pnpm takes the newest version the range allows. That is fine,
+  // since what is in the lock file is what gets checked, but not when it is a bigger step than it says.
+  const holds = (u) => pinned.some((l) => [...l.after.values()].some((p) => p.name === u.name && compareVersions(p.version, u.to) >= 0 && stepSize(u.to, p.version) !== 'major'));
+  const missing = updates.find((u) => u.to && !holds(u));
+  if (missing) return yours(`it says it brings ${missing.name} ${missing.to}, but no lock file it changes holds that`);
+  const doubtful = await versionsProblem(pinned.flatMap((l) => added(l.before, l.after)), ctx);
   if (doubtful) return doubtful;
 
   return { outcome: 'ready', why: '', locks: locks.map((f) => f.filename), security: updates.some((u) => u.security) };
@@ -177,10 +196,12 @@ async function merge(item, ctx, method) {
   try {
     // The commit that was checked, and no other: when the branch moved in the meantime this fails.
     await ctx.gh.put(`/repos/${ctx.repo}/pulls/${item.number}/merge`, { merge_method: method, sha: item.head, commit_title: commitTitle(item), commit_message: '' });
-    return { outcome: 'merged', why: '' };
   } catch (err) {
-    return yours(`GitHub would not merge it (${err.message})`);
+    // An error can also come back after it went in, so what counts is whether it is in.
+    const after = await ctx.gh.get(`/repos/${ctx.repo}/pulls/${item.number}`).catch(() => ({}));
+    if (!after.merged) return yours(`GitHub would not merge it (${err.message})`);
   }
+  return { outcome: 'merged', why: '' };
 }
 
 // ---- All of them ------------------------------------------------------------------------------

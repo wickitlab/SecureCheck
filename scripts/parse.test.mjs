@@ -29,6 +29,15 @@ test('test paths are told from product paths', () => {
   }
 });
 
+test('written by a tool, or by hand in a folder with a name like that', () => {
+  for (const path of ['node_modules/a/b.js', 'web/dist/app.js', 'src/generated/api.ts', 'src-tauri/gen/schemas/x.json', 'lib/a.min.js', 'app.bundle.js', 'ds/bundle.css', 'Form.Designer.cs', 'Cargo.lock', 'a/package-lock.json']) {
+    assert.ok(p.isGeneratedPath(path), path);
+  }
+  for (const path of ['src/bin/server.rs', 'bin/cli.js', 'app/api/build/route.ts', 'target/x.rs', 'src/routes/bundles.js', 'scripts/bundle-dist.mjs', 'src/gen/token.ts', 'src/out/a.ts']) {
+    assert.ok(!p.isGeneratedPath(path), path);
+  }
+});
+
 const hit = (over) => ({ check_id: 'javascript.lang.security.audit.thing.thing', path: 'src/a.js', start: { line: 3 }, extra: { severity: 'WARNING', message: 'Something may be wrong here. Read more.' }, ...over });
 
 test('Semgrep hints are split into code and settings', () => {
@@ -74,6 +83,14 @@ test('Trivy: packages, settings, and only the licences that ask something of you
   assert.deepEqual(licences.map((f) => f.text), ['copy is under AGPL-3.0']);
   assert.deepEqual(lists, ['package-lock.json']);
   assert.throws(() => p.parseTrivy({}), /not a Trivy report/);
+});
+
+test('a licence counts when it asks for your own code, once per package', () => {
+  for (const name of ['GPL-3.0-only', 'AGPL-3.0', 'SSPL-1.0', 'EUPL-1.2', 'CC-BY-SA-4.0', '(MIT AND GPL-2.0)', 'GPL-2.0 OR AGPL-3.0']) assert.ok(p.isCopyleft(name), name);
+  for (const name of ['MIT', 'LGPL-3.0-or-later', 'MPL-2.0', 'WTFPL', 'CC-BY-4.0', '(MIT OR GPL-3.0)', 'Apache-2.0 AND LGPL-2.1', 'GPL-2.0-with-classpath-exception']) assert.ok(!p.isCopyleft(name), name);
+  const list = (Target, ...names) => ({ Target, Class: 'license', Licenses: names.map((Name) => ({ Name, Category: 'restricted', PkgName: 'copy' })) });
+  const { licences } = p.parseTrivy({ SchemaVersion: 2, Results: [list('package-lock.json', 'GPL-3.0', 'LGPL-3.0'), list('web/package-lock.json', 'GPL-3.0')] });
+  assert.deepEqual(licences.map((f) => [f.text, f.file]), [['copy is under GPL-3.0', 'package-lock.json']]);
 });
 
 test("GitHub's alerts", () => {

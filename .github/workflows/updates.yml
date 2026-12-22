@@ -11,7 +11,7 @@ on:
         type: string
         default: ci.yml
       jobs:
-        description: 'The jobs of that workflow that must have passed, separated by commas. Left empty, all of them must have, and none may have been skipped'
+        description: 'The jobs of that workflow that must have passed, separated by commas. "test" also stands for "test (22)" and "test (24)". Left empty, all of them must have, and none may have been skipped'
         type: string
         default: ''
       trial:

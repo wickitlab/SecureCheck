@@ -4,7 +4,7 @@
 
 **One security check for every repository you ship, quiet until something needs you.**
 
-SecureCheck looks through a repository for leaked keys, holes in packages and risky code, on every change and once a week. It raises the alarm for a key that looks real, a serious hole that has a fix, or a check that could not look. Everything else it finds is in the report of the run, for when you want to read it. An optional AI review reads the code that changed for the mistakes scanners do not see.
+SecureCheck looks through a repository for leaked keys, holes in packages and risky code, on every change and once a week. It raises the alarm for a key that looks real, a serious hole that has a fix, or a check that could not look. Everything else it finds is in the report of the run, for when you want to read it. An optional AI review goes through the new code once a week and looks for the mistakes scanners do not see.
 
 It also takes care of dependency updates: small ones that Dependabot proposes are checked and merged, and you get a short list of the ones that need a person.
 
@@ -71,7 +71,7 @@ All of it lives in this one repository. Each repository that uses it holds a few
          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
    ```
 
-   The weekly run is not optional in spirit: a hole is often found in a package long after you installed it. GitHub switches the schedule of a public repository off after 60 days without a commit, and says so by email.
+   Keep the weekly run: a hole is often found in a package long after you installed it, and it is the run on which the AI review reads. GitHub switches the schedule of a public repository off after 60 days without a commit, and says so by email.
 
 2. Optionally set the two secrets. Paste the values when asked, never into a file:
 
@@ -100,17 +100,17 @@ Releases are tagged `vX.Y.Z`: a patch for fixes, a minor for something new that 
 | Packages | Known holes in what you depend on | On the weekly run, for a high or critical hole that has a fix |
 | Code | Patterns that are often a mistake | Never. Most of these are false alarms, so they are hints in the report |
 | Settings | Workflows, containers, infrastructure files | Never, listed as hints |
-| AI review | The code that changed, with the files around it | For a high or critical finding |
+| AI review | On the weekly run: the code that came in, with the files around it | For a high or critical finding |
 | Quality counts | Lint, formatting, complex functions, duplicated code, copyleft licences | Never, they are counts |
 
-- **It says when it could not look.** A scanner that crashed, a list it was not allowed to read or a package manager without a lock file shows up as "could not look" with the reason, never as zero. For keys, packages, code, settings and the AI review that raises the alarm too.
+- **It says when it could not look.** A scanner that crashed, a list it was not allowed to read or packages without a lock file show up as "could not look" with the reason, never as zero. For keys, packages, code, settings and the AI review that raises the alarm too. In a pull request, packages without a lock file are only noted: the next run on the main branch checks them.
 - **New or old.** Code and settings hints say whether the line changed in this pull request, this push or this week.
-- **The AI review reads each change once**, in its pull request or on the weekly run, whichever your repository uses. A second pass tries to prove every finding wrong and drops what does not hold. Each run has a limit and prints what it cost.
+- **The AI review reads once a week** what came in during the last 8 days, with or without a pull request. A second pass tries to prove every finding wrong and drops what does not hold. Each run has a limit and prints what it cost, a few cents in a normal week.
 - **Public repositories stay discreet.** Holes in packages and AI findings appear as a number on the public pages. The details go to the Security tab and to Discord.
 
 ### The updates
 
-- **Merged when all of this is true**: it comes from Dependabot and nobody added to it, every step is a patch or a minor, every version it brings is at least 7 days old and comes from the usual registry, none is reported as malicious or adds an install script, and your own tests passed on exactly that commit.
+- **Merged when all of this is true**: it comes from Dependabot and nobody added to it, every step is a patch or a minor, every version it brings is at least 7 days old and comes from the usual registry, none is reported as malicious or withdrawn, no npm package starts to run a script when it is installed, and your own tests passed on exactly that commit.
 - **Listed for you when not**, with the reason. So are packages with a newer major version, which Dependabot is told not to propose.
 - npm and Cargo are checked today. Updates of anything else are listed for you.
 
@@ -129,7 +129,7 @@ Releases are tagged `vX.Y.Z`: a patch for fixes, a minor for something new that 
 | `scan.yml` secret | Action input | Required | Used for |
 | --- | --- | --- | --- |
 | `DISCORD_WEBHOOK_URL` | `discord-webhook` | no | A message when something needs you |
-| `ANTHROPIC_API_KEY` | `anthropic-api-key` | no | The AI review, paid for by that account |
+| `ANTHROPIC_API_KEY` | `anthropic-api-key` | no | The weekly AI review, paid for by that account |
 
 | Permission | Needed | Without it |
 | --- | --- | --- |
@@ -142,7 +142,7 @@ Releases are tagged `vX.Y.Z`: a patch for fixes, a minor for something new that 
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `tests` | `ci.yml` | The workflow that tests your pull requests |
-| `jobs` | empty | Jobs of it that must have passed. Empty: all of them, and none skipped |
+| `jobs` | empty | Jobs of it that must have passed, separated by commas. `test` also stands for `test (22)` and `test (24)`. Empty: all of them, and none skipped |
 | `trial` | `false` | Only say what would be merged |
 
 It needs `contents: write`, `pull-requests: read` and `actions: read`.
@@ -208,7 +208,7 @@ SecureCheck runs inside other repositories, so what it can touch is written down
 - The scan can read and nothing else. Only the updates workflow can write, and it runs none of your code.
 - Each secret is given to the one step that needs it. Scanners run without any.
 - Every download is pinned: actions by commit, programs and packages by checksum.
-- With the AI review on, the code that changed and the files around it are sent to Anthropic.
+- With the AI review on, the code that came in and the files around it are sent to Anthropic.
 
 Report vulnerabilities by email to support@wickitlab.com, not through a public issue.
 

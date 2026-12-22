@@ -2,13 +2,13 @@
 // the API. Without this, an SDK update that breaks it would only show up as a review that never works.
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { reasonOf, turn } from './reader.mjs';
+import { reasonOf } from './reader.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./reader.mjs', import.meta.url));
 const finding = (over) => ({ file: 'src/app.js', line: 2, severity: 'high', category: 'access', title: 'Anyone can delete', how: 'A guest sends an id.', stands: true, doubt: '', ...over });
@@ -31,37 +31,40 @@ function stream(findings, { stop = 'end_turn', text = JSON.stringify({ findings 
 
 const refuse = (status, message) => ({ status, type: 'application/json', body: JSON.stringify({ type: 'error', error: { type: 'x', message } }) });
 
-/** A repository with one commit from long ago and one from today, and a scan that left its results. */
-function repository(t, file, text) {
+/** A repository with one commit from long ago and one from today, and the first of them to compare with. */
+function repository(t, files) {
   const dir = mkdtempSync(join(tmpdir(), 'reader-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, 'repo');
   const work = join(dir, 'work');
   mkdirSync(join(root, 'src'), { recursive: true });
   mkdirSync(work);
-  const commit = (file, text, date) => {
-    writeFileSync(join(root, file), text);
-    const env = { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
-    const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: root, env, stdio: 'ignore' });
-    if (file === 'README.md') git('init', '-q', '-b', 'main');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd: root, encoding: 'utf8' });
+  const commit = (all) => {
+    for (const [file, text] of Object.entries(all)) {
+      if (typeof text !== 'string') symlinkSync(text.link, join(root, file));
+      else writeFileSync(join(root, file), text);
+    }
     git('add', '.');
-    git('commit', '-qm', file);
+    git('commit', '-qm', 'x');
+    return git('rev-parse', 'HEAD').trim();
   };
-  commit('README.md', 'x\n', '2026-01-01T00:00:00Z');
-  commit(file, text, new Date().toISOString());
-  return { root, work };
+  git('init', '-q', '-b', 'main');
+  const base = commit({ 'README.md': 'x\n' });
+  commit(files);
+  return { root, work, base };
 }
 
-async function review(t, answers, [file, text] = ['src/app.js', 'const a = 1;\nremove(id);\n']) {
-  const { root, work } = repository(t, file, text);
-  writeFileSync(join(work, 'results.json'), JSON.stringify({ event: 'schedule', checks: [] }));
+async function review(t, answers, { files = { 'src/app.js': 'const a = 1;\nremove(id);\n' }, results = {}, tokens = () => 1000 } = {}) {
+  const { root, work, base } = repository(t, files);
+  writeFileSync(join(work, 'results.json'), JSON.stringify({ full: true, range: { base }, checks: [], ...results }));
   const asked = [];
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
     req.on('end', () => {
       const path = req.url.split('?')[0];
-      if (path.endsWith('/count_tokens')) return res.writeHead(200, { 'content-type': 'application/json' }).end('{"input_tokens":1000}');
+      if (path.endsWith('/count_tokens')) return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ input_tokens: tokens(body) }));
       asked.push({ ...JSON.parse(body), beta: req.headers['anthropic-beta'] });
       const answer = answers[Math.min(asked.length, answers.length) - 1];
       res.writeHead(answer.status ?? 200, { 'content-type': answer.type, 'retry-after-ms': '1' }).end(answer.body);
@@ -74,7 +77,7 @@ async function review(t, answers, [file, text] = ['src/app.js', 'const a = 1;\nr
   const log = await new Promise((resolve, reject) => {
     execFile(process.execPath, [SCRIPT], {
       timeout: 60_000,
-      env: { ...env, WORK: work, GITHUB_WORKSPACE: root, GITHUB_WORKFLOW_REF: 'o/r/.github/workflows/security.yml@refs/heads/main', ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}` },
+      env: { ...env, WORK: work, GITHUB_WORKSPACE: root, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}` },
     }, (err, stdout, stderr) => (err ? reject(new Error(`${err.message}\n${stderr}`)) : resolve(stdout)));
   });
   const [check] = JSON.parse(readFileSync(join(work, 'results.json'), 'utf8')).checks;
@@ -83,11 +86,12 @@ async function review(t, answers, [file, text] = ['src/app.js', 'const a = 1;\nr
 
 test('two passes over the same text, and only what survives the second is reported', async (t) => {
   const { check, log, asked } = await review(t, [
-    stream([finding(), finding({ title: 'Wrong' }), finding({ file: 'src/invented.js' }), finding({ line: 900 })]),
-    stream([finding(), finding({ title: 'Wrong', stands: false, doubt: 'The caller checks it.' })]),
+    stream([finding(), finding({ title: 'Wrong' }), finding({ file: 'src/invented.js' })]),
+    stream([finding({ file: './src/app.js', line: 900 }), finding({ title: 'Wrong', stands: false, doubt: 'The caller checks it.' })]),
   ]);
   assert.equal(check.state, 'found');
-  assert.deepEqual(check.findings.map((f) => [f.text, f.file, f.line, f.severity]), [['Anyone can delete', 'src/app.js', 2, 'high']]);
+  // A line number that is off is put back into the file. The file has three: the last one is empty.
+  assert.deepEqual(check.findings.map((f) => [f.text, f.file, f.line, f.severity]), [['Anyone can delete', 'src/app.js', 3, 'high']]);
   assert.equal(asked.length, 2);
   const [first, second] = asked;
   // The same start, or the second pass pays for the code again.
@@ -129,23 +133,62 @@ test('an answer in the wrong form gets one more try', async (t) => {
   assert.deepEqual([check.state, asked.length], ['blind', 2]);
 });
 
-test('no code changed: nothing is sent', async (t) => {
-  const { check, asked } = await review(t, [stream([])], ['CHANGELOG.md', 'words\n']);
-  assert.deepEqual([check.state, check.why, asked.length], ['skipped', 'no code changed', 0]);
+test('nothing is sent when no code changed, on a push, or when it is not clear what changed', async (t) => {
+  const cases = [
+    [{ files: { 'CHANGELOG.md': 'words\n' } }, 'skipped', /^no code changed$/],
+    [{ results: { full: false } }, 'skipped', /^it reads on the scheduled run/],
+    [{ results: { range: { error: 'it is not clear what changed' } } }, 'blind', /^it is not clear what changed$/],
+  ];
+  await Promise.all(cases.map(async ([how, state, why]) => {
+    const { check, asked } = await review(t, [stream([])], how);
+    assert.deepEqual([check.state, asked.length], [state, 0]);
+    assert.match(check.why, why);
+  }));
 });
 
-test('every change is read once: in its pull request, or on the weekly run', () => {
-  const inPulls = 'on:\n  push:\n    branches: [main]\n  pull_request:\n  schedule:\n';
-  const weekly = 'on:\n  schedule:\n    - cron: "0 6 * * 1"\n  workflow_dispatch:\n';
-  const reads = (event, caller, author) => turn({ event, caller, author }) === '';
-  assert.deepEqual([reads('pull_request', inPulls), reads('push', inPulls), reads('schedule', inPulls)], [true, false, false]);
-  assert.deepEqual([reads('push', weekly), reads('schedule', weekly), reads('workflow_dispatch', inPulls)], [false, true, true]);
-  assert.equal(reads('schedule', 'on: [push, pull_request]\n'), false);
-  assert.equal(reads('schedule', 'on:\n  schedule:\n# not in a pull_request here\n'), true);
-  assert.equal(reads('pull_request', inPulls, 'dependabot[bot]'), false);
+// Every file counts for 100,000 tokens here, so each of them takes a round of its own.
+const big = (n) => ({
+  files: Object.fromEntries(Array.from({ length: n }, (_, i) => [`src/f${i}.js`, `run(${i});\n`])),
+  tokens: (body) => 100_000 * JSON.parse(body).messages[0].content.match(/<file path/g).length,
+});
+
+test('a week that is too much for one round is read in several', async (t) => {
+  const { check, asked } = await review(t, [stream([])], big(3));
+  assert.deepEqual([check.state, asked.length], ['clean', 3]);
+  assert.match(check.note, /^3 changed files and 0 around them/);
+  const seen = asked.map((a) => a.messages[0].content[0].text.match(/<file path="([^"]+)">/)[1]);
+  assert.deepEqual(seen.sort(), ['src/f0.js', 'src/f1.js', 'src/f2.js']);
+});
+
+test('what was not read is said, and what was found before that is kept', async (t) => {
+  const found = [stream([finding({ file: 'src/f0.js', line: 1 })]), stream([finding({ file: 'src/f0.js', line: 1 })])];
+  const [much, broken] = await Promise.all([
+    review(t, [...found, stream([])], big(6)),
+    review(t, [...found, refuse(400, 'You have reached your specified API usage limits. You will regain access on 2027-01-01.')], big(2)),
+  ]);
+  assert.deepEqual([much.check.state, much.check.count, much.check.findings[0].file], ['blind', 1, 'src/f0.js']);
+  assert.equal(much.check.why, 'too much for one run. Not read: src/f4.js, src/f5.js');
+  assert.deepEqual([broken.check.state, broken.check.count, broken.check.why], ['blind', 1, 'the API account has reached its spending limit']);
+});
+
+test('a link that leads out of the repository is not followed', async (t) => {
+  const outside = join(mkdtempSync(join(tmpdir(), 'outside-')), 'secret.js');
+  t.after(() => rmSync(join(outside, '..'), { recursive: true, force: true }));
+  writeFileSync(outside, 'secret();\n');
+  let done;
+  try {
+    done = await review(t, [stream([])], { files: { 'src/app.js': 'fine();\n', 'src/link.js': { link: outside } } });
+  } catch (err) {
+    if (err.code === 'EPERM') return t.skip('this system does not let everybody make links');
+    throw err;
+  }
+  assert.match(done.check.note, /^1 changed files/);
+  assert.ok(!JSON.stringify(done.asked).includes('secret'));
 });
 
 test('an API error becomes a reason somebody can act on', () => {
   assert.equal(reasonOf(Object.assign(new Error('x'), { status: 529 })), 'the API was too busy (529)');
+  const spent = 'You have reached your API usage limits: your organization has crossed its monthly API usage threshold';
+  assert.equal(reasonOf(Object.assign(new Error('x'), { status: 429, error: { error: { message: spent } } })), 'the API account has reached its spending limit');
   assert.equal(reasonOf(new Error('one\ntwo')), 'one');
 });

@@ -18,7 +18,9 @@ inputs:
     description: 'Discord webhook address. A message is sent only when something needs you.'
     default: ''
   anthropic-api-key:
-    description: 'Anthropic API key. Turns on the AI review of changed code, which is paid for by that account.'
+    description: >-
+      Anthropic API key. Turns on the AI review, which is paid for by that account. It reads the code of
+      the last 8 days on a scheduled run, or when you start a run by hand.
     default: ''
   upload-sarif:
     description: 'Also list every finding of the scanners in the Security tab. Needs security-events: write.'

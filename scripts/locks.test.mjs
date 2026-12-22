@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import { added, crateIndexUrl, isLock, readLock, registry } from './locks.mjs';
 
 const npm = (packages) => JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'me' }, ...packages } });
-const from = (name, version) => ({ version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz` });
-const keys = (lock) => [...lock.keys()];
+const from = (name, version) => ({ version, resolved: `https://registry.npmjs.org/${name}/-/${name.split('/').pop()}-${version}.tgz`, integrity: `sha512-${name}${version}` });
+/** What is in it, with a "!" behind everything that is not what the registry gives out under that name. */
+const pins = (entries) => [...entries.values()].map((p) => `${p.kind} ${p.name}@${p.version}${p.outside ? ' !' : ''}`);
 
 test('which files are lock files', () => {
   assert.deepEqual(['package-lock.json', 'web/pnpm-lock.yaml', 'src-tauri/Cargo.lock', 'package.json', 'x-package-lock.json', 'yarn.lock'].map(isLock), [true, true, true, false, false, false]);
@@ -13,14 +14,16 @@ test('which files are lock files', () => {
 test('npm: nested copies, scopes, aliases and links', () => {
   const lock = readLock('package-lock.json', npm({
     'node_modules/a': from('a', '1.0.0'),
-    'node_modules/a/node_modules/@s/b': { version: '2.0.0' },
-    'node_modules/alias': { ...from('real', '3.0.0'), name: 'real', hasInstallScript: true },
+    'node_modules/a/node_modules/@s/b': from('@s/b', '2.0.0'),
+    'node_modules/a/node_modules/bundled': { version: '1.0.0', inBundle: true },
+    'node_modules/alias': { ...from('real', '3.0.0'), name: 'real' },
     'node_modules/mine': { link: true, resolved: 'packages/mine' },
     'packages/mine': { version: '0.0.1' },
     'node_modules/git': { version: '1.0.0', resolved: 'git+ssh://git@github.com/x/git.git#abc' },
+    'node_modules/lodash': from('lodahs', '4.17.21'),
+    'node_modules/old': { ...from('old', '1.0.0'), version: '1.0.1' },
   }));
-  assert.deepEqual(keys(lock), ['npm a@1.0.0', 'npm @s/b@2.0.0', 'npm real@3.0.0', 'npm git@1.0.0']);
-  assert.deepEqual([lock.get('npm real@3.0.0').script, lock.get('npm git@1.0.0').outside, lock.get('npm @s/b@2.0.0').outside], [true, true, false]);
+  assert.deepEqual(pins(lock), ['npm a@1.0.0', 'npm @s/b@2.0.0', 'npm bundled@1.0.0', 'npm real@3.0.0', 'npm git@1.0.0 !', 'npm lodash@4.17.21 !', 'npm old@1.0.1 !']);
 });
 
 test('pnpm: only the packages part, and what does not come from npm', () => {
@@ -51,20 +54,38 @@ snapshots:
   a@1.0.0(b@2.0.0):
     dependencies: {}
 `);
-  assert.deepEqual([...lock.values()].map((p) => [p.name, p.version, p.outside]).slice(0, 2), [['@s/b', '2.0.0', false], ['a', '1.0.0', false]]);
-  assert.equal(lock.size, 3);
-  assert.equal([...lock.values()][2].outside, true);
+  assert.deepEqual(pins(lock), ['npm @s/b@2.0.0', 'npm a@1.0.0', 'npm c@https://codeload.github.com/x/c/tar.gz/abc !']);
+});
+
+test('pnpm: a file in two parts is read to its end, the older form too, an unknown one not at all', () => {
+  const document = (version, ...packages) => `lockfileVersion: ${version}\n\npackages:\n\n${packages.map((p) => `  ${p}:\n    resolution: {integrity: sha512-x}\n\n`).join('')}snapshots:\n\n  x@1.0.0: {}\n`;
+  const read = (...documents) => pins(readLock('pnpm-lock.yaml', documents.join('---\n')));
+  assert.deepEqual(read('', document("'9.0'", 'pnpm@12.0.1'), document("'9.0'", 'a@1.0.0', "'@s/b@2.0.0'")), ['npm pnpm@12.0.1', 'npm a@1.0.0', 'npm @s/b@2.0.0']);
+  assert.deepEqual(read(document("'6.0'", '/a@1.0.0', '/@s/b@2.0.0(c@1.0.0)')), ['npm a@1.0.0', 'npm @s/b@2.0.0']);
+  for (const other of [document('5.4', '/a/1.0.0'), document("'13.0'", 'a@1.0.0'), '{"lockfileVersion":"13.0"}']) assert.deepEqual(read(other), []);
+  assert.deepEqual(read(document("'9.0'", 'a@1.0.0'), document("'13.0'", 'b@1.0.0')), []);
 });
 
 test("Cargo: crates.io, a git source, and the project's own crate", () => {
   const lock = readLock('Cargo.lock', '[[package]]\r\nname = "me"\r\nversion = "0.1.0"\r\n\r\n[[package]]\r\nname = "serde"\r\nversion = "1.0.1"\r\nsource = "registry+https://github.com/rust-lang/crates.io-index"\r\n\r\n[[package]]\r\nname = "fork"\r\nversion = "2.0.0"\r\nsource = "git+https://github.com/x/fork#abc"\r\n');
-  assert.deepEqual([...lock.values()].map((p) => [p.name, p.outside]), [['serde', false], ['fork', true]]);
+  assert.deepEqual(pins(lock), ['crate serde@1.0.1', 'crate fork@2.0.0 !']);
 });
 
-test('what an update adds, and an install script that was not there before', () => {
-  const before = readLock('package-lock.json', npm({ 'node_modules/a': from('a', '1.0.0'), 'node_modules/build': { ...from('build', '1.0.0'), hasInstallScript: true } }));
-  const after = readLock('package-lock.json', npm({ 'node_modules/a': { ...from('a', '1.1.0'), hasInstallScript: true }, 'node_modules/build': { ...from('build', '1.0.1'), hasInstallScript: true } }));
-  assert.deepEqual(added(before, after).map((p) => [p.name, p.version, p.newScript]), [['a', '1.1.0', true], ['build', '1.0.1', false]]);
+test('what an update adds, with the versions the project had before', () => {
+  const before = readLock('package-lock.json', npm({ 'node_modules/a': from('a', '1.0.0'), 'node_modules/b/node_modules/a': from('a', '0.9.0'), 'node_modules/b': from('b', '1.0.0') }));
+  const after = readLock('package-lock.json', npm({ 'node_modules/a': from('a', '1.1.0'), 'node_modules/b': from('b', '1.0.0'), 'node_modules/c': from('c', '3.0.0') }));
+  assert.deepEqual(added(before, after).map((p) => [p.name, p.version, p.had]), [['a', '1.1.0', ['1.0.0', '0.9.0']], ['c', '3.0.0', []]]);
+});
+
+test('a version that was there already counts as new when it comes from somewhere else', () => {
+  const evil = { version: '2.1.3', resolved: 'https://evil.test/ms-2.1.3.tgz', integrity: 'sha512-evil' };
+  const before = npm({ 'node_modules/ms': from('ms', '2.1.3') });
+  const news = (packages) => pins(added(readLock('package-lock.json', before), readLock('package-lock.json', npm(packages))));
+  assert.deepEqual(news({ 'node_modules/ms': from('ms', '2.1.3'), 'node_modules/a/node_modules/ms': evil }), ['npm ms@2.1.3 !']);
+  assert.deepEqual(news({ 'node_modules/ms': { ...from('ms', '2.1.3'), integrity: 'sha512-other' } }), ['npm ms@2.1.3']);
+  // Both copies are new: the good one must not hide the other.
+  const both = readLock('package-lock.json', npm({ 'node_modules/a/node_modules/ms': evil, 'node_modules/ms': from('ms', '2.1.3') }));
+  assert.deepEqual(pins(both), ['npm ms@2.1.3 !', 'npm ms@2.1.3']);
 });
 
 test('where crates.io keeps a crate', () => {
@@ -81,17 +102,21 @@ const site = (pages) => {
   return { asked, registry: registry({ fetch, wait: 1 }) };
 };
 
-test('when a version came out, asked once per package', async () => {
+test('what is known about a version, asked once per package', async () => {
   const { asked, registry: reg } = site({
-    'https://registry.npmjs.org/@s%2fa': JSON.stringify({ time: { '1.0.0': '2026-01-01T00:00:00Z' }, versions: { '1.0.0': {}, '1.0.1': {} } }),
-    'https://index.crates.io/se/rd/serde': '{"vers":"1.0.0","pubtime":"2026-02-01T00:00:00Z"}\n{"vers":"1.1.0","yanked":true}\n{"vers":"2.0.0-rc.1"}\n',
+    'https://registry.npmjs.org/@s%2fa': JSON.stringify({
+      time: { '1.0.0': '2026-01-01T00:00:00Z' },
+      versions: { '1.0.0': { scripts: { test: 'x', prepare: 'x' } }, '1.0.1': { scripts: { postinstall: 'node x.js' }, deprecated: 'use 1.0.2' }, '1.0.2': { deprecated: '' } },
+    }),
+    'https://index.crates.io/se/rd/serde': '{"vers":"1.0.0","pubtime":"2026-02-01T00:00:00Z"}\n{"vers":"1.1.0","yanked":true}\n{"vers":"1.0.9+spec-1.1.0"}\n{"vers":"2.0.0-rc.1"}\n',
   });
   const npmFacts = (version) => reg.facts({ kind: 'npm', name: '@s/a', version });
-  assert.deepEqual(await npmFacts('1.0.0'), { published: '2026-01-01T00:00:00Z', withdrawn: '' });
-  assert.deepEqual(await npmFacts('1.0.1'), { published: null, withdrawn: '' });
+  assert.deepEqual(await npmFacts('1.0.0'), { published: '2026-01-01T00:00:00Z', withdrawn: '', deprecated: false, script: false });
+  assert.deepEqual(await npmFacts('1.0.1'), { published: null, withdrawn: '', deprecated: true, script: true });
+  assert.equal((await npmFacts('1.0.2')).deprecated, false);
   assert.match((await npmFacts('9.9.9')).withdrawn, /not on npm/);
   assert.match((await reg.facts({ kind: 'crate', name: 'serde', version: '1.1.0' })).withdrawn, /withdrawn/);
-  assert.equal(await reg.latest({ kind: 'crate', name: 'serde' }), '1.0.0');
+  assert.equal(await reg.latest({ kind: 'crate', name: 'serde' }), '1.0.9+spec-1.1.0');
   assert.equal(asked.length, 2);
   await assert.rejects(reg.facts({ kind: 'npm', name: 'gone', version: '1.0.0' }), /registry\.npmjs\.org answered 404 for gone/);
 });

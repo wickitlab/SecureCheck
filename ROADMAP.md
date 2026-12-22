@@ -3,7 +3,7 @@
 **Status:** release: path to v1.0.0. **Last reviewed:** 2026-09-24.
 
 SecureCheck is a reusable GitHub Actions security pipeline (gitleaks, Semgrep,
-Trivy, optional Claude PR review) that consumer repos call from their own
+Trivy, optional AI review) that consumer repos call from their own
 `security.yml`. All the scanning and gating logic already runs in production
 across several private repos. "Done" for v1.0.0 means the remaining
 documentation and pinning gates are closed and a tagged, Marketplace-listed

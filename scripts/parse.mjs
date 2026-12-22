@@ -9,8 +9,12 @@ export const SEVERITIES = ['critical', 'high', 'medium', 'low'];
 /** Test, fixture and sample files: a high-entropy string in there is nearly always made up. */
 const TEST_PATH = /(^|\/)(tests?|__tests__|specs?|fixtures?|__fixtures__|mocks?|__mocks__|testdata|e2e|examples?|samples?)\/|[._-](test|tests|spec|smoke)\.[a-z]+$|(^|\/)test_[^/]*\.py$|_tests?\.(py|rs|go|dart)$|Tests?\.cs$|\.Tests\//i;
 
-/** Written by a tool or copied in from elsewhere: nobody here maintains these lines. */
-const GENERATED_PATH = /(^|\/)(node_modules|vendor|\.vendor|dist|build|out|target|bin|obj|coverage|\.next|\.turbo|gen|wwwroot\/lib|third[_-]?party)\/|\.min\.(js|css|mjs)$|(^|\/)[^/]*bundle[^/]*\.(js|css|mjs)$|\.(g|designer|generated)\.[a-z]+$|\.lock$|(^|\/)(package-lock\.json|pnpm-lock\.yaml|packages\.lock\.json|npm-shrinkwrap\.json)$/i;
+/**
+ * Written by a tool or copied in from elsewhere: nobody here maintains these lines. Folders like bin,
+ * build and target are not on the list: what a compiler puts there is not in git, so a file that is there
+ * was written by hand ("src/bin/server.rs", "bin/cli.js").
+ */
+const GENERATED_PATH = /(^|\/)(node_modules|vendor|\.vendor|dist|coverage|\.next|\.turbo|generated|__generated__|src-tauri\/gen|wwwroot\/lib|third[_-]?party)\/|\.min\.(js|css|mjs)$|(^|[/._-])bundle\.(js|css|mjs)$|\.(g|designer|generated)\.[a-z]+$|\.lock$|(^|\/)(package-lock\.json|pnpm-lock\.yaml|packages\.lock\.json|npm-shrinkwrap\.json)$/i;
 
 export const isTestPath = (path) => TEST_PATH.test(path);
 export const isGeneratedPath = (path) => GENERATED_PATH.test(path);
@@ -94,11 +98,19 @@ export function parseSemgrep(report, { owner = '', lineOf = () => '' } = {}) {
   return { findings, scanned: report.paths.scanned.length, partly: partly.size };
 }
 
+// Licences that ask you to publish your own code when you ship it together with theirs. LGPL and MPL are
+// not among them: they only ask something of whoever changes that package itself.
+const COPYLEFT = /^(A?GPL|SSPL|OSL|EUPL|CPAL|RPL|CC-BY-(NC-)?SA)\b/i;
+
+/** "MIT OR GPL-3.0" leaves you the choice, "MIT AND GPL-3.0" does not. */
+export const isCopyleft = (licence) => licence.split(/\s+OR\s+/i)
+  .every((choice) => choice.split(/\s+AND\s+/i).some((part) => COPYLEFT.test(part.replace(/[()]/g, '').trim()) && !/exception/i.test(part)));
+
 export function parseTrivy(report) {
   if (!report || typeof report !== 'object' || !('SchemaVersion' in report)) throw new Error('not a Trivy report');
   const packages = [];
   const settings = [];
-  const licences = [];
+  const licences = new Map();
   const lists = [];
   for (const r of report.Results ?? []) {
     if (r.Class === 'lang-pkgs' || r.Class === 'os-pkgs') lists.push(r.Target);
@@ -127,13 +139,13 @@ export function parseTrivy(report) {
         url: m.PrimaryURL,
       });
     }
-    // Only the licences that put a condition on your own code. MIT and friends are not news.
-    for (const l of r.Licenses ?? []) {
-      if (!/^(forbidden|restricted)$/i.test(l.Category ?? '')) continue;
-      licences.push({ check: 'licences', severity: 'low', rule: l.Name, text: `${l.PkgName || l.FilePath} is under ${l.Name}`, file: r.Target });
+    // Once per package, however many lock files it is in.
+    for (const l of (r.Licenses ?? []).filter((x) => isCopyleft(x.Name ?? ''))) {
+      const text = `${l.PkgName || l.FilePath} is under ${l.Name}`;
+      if (!licences.has(text)) licences.set(text, { check: 'licences', severity: 'low', rule: l.Name, text, file: r.Target });
     }
   }
-  return { packages, settings, licences, lists };
+  return { packages, settings, licences: [...licences.values()], lists };
 }
 
 /** GitHub's own list of open package alerts (REST, Dependabot alerts). */

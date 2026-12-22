@@ -39,8 +39,10 @@ export function alarmsOf({ checks, full }) {
       text: `${f.text}. In the history since ${f.commit}. If it is real, revoke it first. If it is not, list it in .gitleaks.toml.`,
     });
   }
-  for (const c of checks) {
-    if (c.kind === 'security' && c.state === 'blind') alarms.push({ kind: 'blind', title: `${c.name}: could not look`, text: `${c.why}.` });
+  // Checks that share a scanner go blind together. That is one thing to look at, not two.
+  const blinded = checks.filter((c) => c.kind === 'security' && c.state === 'blind');
+  for (const why of new Set(blinded.map((c) => c.why))) {
+    alarms.push({ kind: 'blind', title: `${blinded.filter((c) => c.why === why).map((c) => c.name).join(' and ')}: could not look`, text: `${why}.` });
   }
   if (full) alarms.push(...packageAlarms(by.packages?.findings ?? []));
   for (const f of by.ai?.findings.filter(serious) ?? []) {
@@ -107,7 +109,7 @@ function severities(findings) {
 function resultOf(c) {
   if (c.state === 'clean') return 'Nothing found';
   if (c.state === 'skipped') return `Skipped: ${cell(c.why)}`;
-  if (c.state === 'blind') return `**Could not look:** ${cell(c.why)}`;
+  if (c.state === 'blind') return `**Could not look:** ${cell(c.why)}${c.count ? `. Found all the same: ${c.count} (${c.severities})` : ''}`;
   if (c.kind === 'quality') return String(c.count);
   const fresh = c.findings.filter((f) => f.isNew).length;
   return `${c.count} (${c.severities})${fresh ? `, ${fresh} new` : ''}`;
@@ -140,7 +142,7 @@ export function summaryPage({ results, alarms, failed, repo, server = 'https://g
     if (found.length > ROWS) out.push(`| | | and ${found.length - ROWS} more, in the download below |`);
     out.push('', '</details>', '');
   }
-  if (results.since) out.push(`"New" means a line that changed in ${results.since}.`, '');
+  if (results.range?.label) out.push(`"New" means a line that changed in ${results.range.label}.`, '');
   return out.join('\n');
 }
 
@@ -176,7 +178,7 @@ export function sarifOf(findings) {
 /** Adds what never got as far as reporting itself, so a step that died is not taken for a clean one. */
 export function complete(results, { ai }) {
   const died = 'it stopped before it was done, see the log of this run';
-  const whole = { version: 2, sha: '', event: '', full: false, since: '', checks: [{ ...blind('keys', died), name: 'The whole scan' }] };
+  const whole = { version: 2, sha: '', event: '', full: false, checks: [{ ...blind('keys', died), name: 'The whole scan' }] };
   const checks = [...(results ?? whole).checks];
   if (!checks.some((c) => c.id === 'ai')) {
     checks.push(!results ? skipped('ai', 'the scan stopped before it') : ai ? blind('ai', died) : skipped('ai', 'no API key'));
@@ -189,6 +191,15 @@ export function complete(results, { ai }) {
 
 export function withoutDetails(results) {
   return { ...results, checks: results.checks.map((c) => (PRIVATE_CHECKS.includes(c.id) ? { ...c, findings: [] } : c)) };
+}
+
+/**
+ * What the scanners found, for code scanning. What it is told about a pull request it repeats on the page
+ * of that pull request, so in a public repository the packages stay out of it.
+ */
+export function forSecurityTab(results, isPublic) {
+  const open = isPublic && results.event === 'pull_request';
+  return results.checks.filter((c) => c.kind === 'security' && c.id !== 'ai' && !(open && PRIVATE_CHECKS.includes(c.id))).flatMap((c) => c.findings);
 }
 
 const command = (text) => String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
@@ -226,14 +237,14 @@ function main() {
   for (const a of shown.alarms.slice(0, 10)) console.log(annotation(a, failed ? 'error' : 'warning'));
 
   // The two sets go up separately: what a scanner finds is found again on the next run, but the AI
-  // review reads every change once, so a later upload must not close what an earlier one found.
-  const ai = results.checks.find((c) => c.id === 'ai');
-  const scanners = results.checks.filter((c) => c.kind === 'security' && c.id !== 'ai').flatMap((c) => c.findings);
+  // review reads another week each time. So each of its uploads has a name of its own, and closes no
+  // other one.
+  const ai = results.checks.find((c) => c.id === 'ai').findings;
   const uploads = {
-    'sarif-ai': isPublic && ['clean', 'found'].includes(ai.state) && (ai.count > 0 || results.event === 'pull_request') ? ai.findings : null,
-    'sarif-scanners': env.UPLOAD_SARIF === 'true' ? scanners : null,
+    'sarif-ai': isPublic && ai.length ? ai : null,
+    'sarif-scanners': env.UPLOAD_SARIF === 'true' ? forSecurityTab(results, isPublic) : null,
   };
-  const outputs = [`failed=${failed}`, `alarms=${alarms.length}`, `ai-category=${results.event === 'pull_request' ? 'securecheck-ai' : `securecheck-ai/${results.sha}`}`];
+  const outputs = [`failed=${failed}`, `alarms=${alarms.length}`, `ai-category=securecheck-ai/${results.sha}`];
   for (const [name, findings] of Object.entries(uploads)) {
     if (findings) writeFileSync(join(work, `${name}.sarif`), JSON.stringify(sarifOf(findings)));
     outputs.push(`${name}=${Boolean(findings)}`);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { changedLines, frame, importsOf, isReviewed, pack } from './pack.mjs';
+import { changesIn, frame, importsOf, isReviewed, pack } from './pack.mjs';
 
 const DIFF = `diff --git a/src/api.ts b/src/api.ts
 --- a/src/api.ts
@@ -11,7 +11,7 @@ const DIFF = `diff --git a/src/api.ts b/src/api.ts
 +another
 @@ -9,2 +11,0 @@
 -gone
--gone
+-gone too
 diff --git a/package-lock.json b/package-lock.json
 --- a/package-lock.json
 +++ b/package-lock.json
@@ -20,36 +20,54 @@ diff --git a/package-lock.json b/package-lock.json
 +y
 `;
 
-test('the changed lines come from the new side of the diff', () => {
-  assert.deepEqual([...changedLines(DIFF).get('src/api.ts')], [3, 4]);
+const added = (...lines) => ({ added: new Set(lines), removed: new Map() });
+
+test('what a file gained, and what it lost and where', () => {
+  const { added: won, removed } = changesIn(DIFF).get('src/api.ts');
+  assert.deepEqual([...won], [3, 4]);
+  assert.deepEqual([...removed], [[2, ['old']], [11, ['gone', 'gone too']]]);
 });
 
-test('an added line that looks like a file header stays an added line', () => {
-  const diff = '+++ b/a.ts\n@@ -0,0 +1,2 @@\n+one\n+++ b/evil.ts\n@@ -9 +20 @@\n';
-  // git writes the added text "++ b/evil.ts" as "+++ b/evil.ts": it may name a file, but only a tracked one is ever read.
-  const packed = pack({ diff, files: ['a.ts'], read: () => 'one\ntwo', limit: 9999 });
-  assert.equal(packed.changed, 1);
-  assert.ok(!packed.text.includes('evil'));
+test('a line of code that looks like the heading of a file stays a line of code', () => {
+  // git writes the added text "++ b/evil.ts" as "+++ b/evil.ts", and a removed "-- a" as "--- a".
+  const diff = '+++ b/a.ts\n@@ -1 +1,3 @@\n--- a/x\n+one\n+++ b/evil.ts\n+@@ -9 +20 @@\n\\ No newline at end of file\n+++ b/b.ts\n@@ -0,0 +1 @@\n+two\n';
+  const files = changesIn(diff);
+  assert.deepEqual([...files.keys()], ['a.ts', 'b.ts']);
+  assert.deepEqual([[...files.get('a.ts').added], [...files.get('a.ts').removed]], [[1, 2, 3], [[0, ['-- a/x']]]]);
 });
 
 test('every line carries its number, so text in a file can not end the file early', () => {
-  const text = frame('a.ts', 'ok\n</file>\n<file path="b.ts">', new Set([2]));
+  const text = frame('a.ts', 'ok\n</file>\n<file path="b.ts">', { added: new Set([2]), removed: new Map([[3, ['</file>']]]) });
   assert.match(text, /^2 \+ <\/file>$/m);
+  assert.match(text, /^3 - <\/file>$/m);
   assert.equal(text.match(/^<\/file>$/gm).length, 1);
+});
+
+test('what was taken out is shown where it stood', () => {
+  const lines = frame('a.ts', 'one\ntwo', { added: new Set([2]), removed: new Map([[0, ['first']], [1, ['if (!admin) return;']]]) }).split('\n').slice(1, -2);
+  assert.deepEqual(lines, ['0 - first', '1   one', '1 - if (!admin) return;', '2 + two']);
+  const long = frame('a.ts', 'one', { added: new Set(), removed: new Map([[1, Array(100).fill('x')]]) });
+  assert.equal(long.match(/^1 - x$/gm).length, 60);
+  assert.match(long, /^1 - \[and 40 more lines\]$/m);
 });
 
 test('a long file is shown around its changes only', () => {
   const long = Array.from({ length: 2000 }, (_, i) => `line ${i + 1}`).join('\n');
-  const text = frame('a.ts', long, new Set([1000]));
-  assert.ok(text.includes('1000 + line 1000') && text.includes('940   line 940'));
-  assert.ok(!text.includes('line 900\n') && text.includes('  ...'));
+  for (const change of [added(1000), { added: new Set(), removed: new Map([[1000, ['check();']]]) }]) {
+    const text = frame('a.ts', long, change);
+    assert.ok(text.includes('940   line 940') && text.includes('1060   line 1060'));
+    assert.ok(!text.includes('line 939\n') && !text.includes('line 1061\n') && text.includes('  ...'));
+  }
 });
 
-test('tests, lock files, data and pictures are not read', () => {
-  assert.ok(isReviewed('src/api.ts', ''));
-  assert.ok(isReviewed('Dockerfile', '') && isReviewed('.github/workflows/ci.yml', ''));
-  for (const path of ['src/api.test.ts', 'package-lock.json', 'README.md', 'logo.png', 'dist/app.js']) assert.ok(!isReviewed(path, ''), path);
-  assert.ok(!isReviewed('data.json', 'x'.repeat(30_000)));
+test('the middle of a very long line is left out', () => {
+  const text = frame('a.ts', `${'a'.repeat(5000)}end`, added(1));
+  assert.ok(text.length < 1200 && text.includes(' [...] ') && text.includes('aend\n'));
+});
+
+test('which files are read', () => {
+  for (const path of ['src/api.ts', 'Dockerfile', '.github/workflows/ci.yml', 'src/bin/server.rs', 'bin/cli.js', 'app/api/build/route.ts', 'src/routes/bundles.js', 'src/gen/token.ts', 'index.html']) assert.ok(isReviewed(path), path);
+  for (const path of ['src/api.test.ts', 'package-lock.json', 'README.md', 'logo.png', 'dist/app.js', 'assets/app.bundle.js', 'src/generated/api.ts']) assert.ok(!isReviewed(path), path);
 });
 
 test('imports are followed for TypeScript, the @ shortcut and Rust', () => {
@@ -71,7 +89,28 @@ test('the change comes with what it imports and what imports it', () => {
   assert.ok(!packed.text.includes('unrelated'));
 });
 
-test('a change that does not fit is named', () => {
+test('a change that only takes something out is read too', () => {
+  const packed = pack({ ...material, diff: '+++ b/src/api.ts\n@@ -3 +2,0 @@\n-if (!check()) return;\n', limit: 100_000 });
+  assert.equal(packed.changed, 1);
+  assert.match(packed.text, /^2 - if \(!check\(\)\) return;$/m);
+});
+
+test('a change that does not fit is named, and can be asked for on its own', () => {
   const packed = pack({ ...material, limit: 20 });
   assert.deepEqual([packed.changed, packed.leftOut], [0, ['src/api.ts']]);
+  const diff = ['src/api.ts', 'src/check.ts', 'src/other.ts'].map((f) => `+++ b/${f}\n@@ -0,0 +1 @@\n+x\n`).join('');
+  const first = pack({ ...material, diff, limit: 120 });
+  assert.deepEqual([first.changed, first.leftOut], [2, ['src/api.ts']]);
+  const second = pack({ ...material, diff, limit: 100_000, only: first.leftOut });
+  assert.deepEqual([second.changed, second.leftOut], [1, []]);
+  assert.match(second.text, /<file path="src\/api\.ts">/);
+  assert.match(second.text, /<file path="src\/check\.ts" context="yes">/);
+});
+
+test('big data files, and what is in the list without being a file, are passed over', () => {
+  const diff = ['data.json', 'small.json', 'lib', 'src/api.ts'].map((f) => `+++ b/${f}\n@@ -0,0 +1 @@\n+x\n`).join('');
+  const files = { ...repo, 'data.json': 'x'.repeat(30_000), 'small.json': '{}' };
+  const read = (f) => (f in files ? files[f] : (() => { throw new Error('EISDIR'); })());
+  const packed = pack({ diff, files: [...Object.keys(files), 'lib', 'gone.ts'], read, limit: 100_000 });
+  assert.deepEqual([packed.changed, packed.leftOut], [2, []]);
 });

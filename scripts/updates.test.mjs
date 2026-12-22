@@ -46,7 +46,7 @@ test('text that is not in the form Dependabot writes says nothing', () => {
 
 // ---- The whole run, against a stand-in for GitHub ---------------------------------------------
 
-const lock = (version, more = {}) => JSON.stringify({ packages: { '': {}, 'node_modules/a': { version, resolved: 'https://registry.npmjs.org/a.tgz', ...more } } });
+const lock = (version, more = {}) => JSON.stringify({ packages: { '': {}, 'node_modules/a': { version, resolved: `https://registry.npmjs.org/a/-/a-${version}.tgz`, ...more } } });
 const DEFAULTS = {
   user: 'dependabot[bot]', branch: 'dependabot/npm_and_yarn/a-1.0.1', fork: false, title: 'chore: bump a from 1.0.0 to 1.0.1',
   message: message('Bumps a from 1.0.0 to 1.0.1.', entry('a', '1.0.1', 'patch')), author: 'dependabot[bot]', committer: 'web-flow', verified: true,
@@ -68,7 +68,7 @@ async function decide(pulls, { ctx = {}, repo = {}, registry = {} } = {}) {
     [/^\/repos\/o\/r\/pulls$/, () => all.map(pull)],
     [/\/pulls\/(\d+)$/, (p) => {
       looks[p.number] = (looks[p.number] ?? 0) + 1;
-      return { ...pull(p), mergeable: p.mergeable[Math.min(looks[p.number], p.mergeable.length) - 1] };
+      return { ...pull(p), mergeable: p.mergeable[Math.min(looks[p.number], p.mergeable.length) - 1], merged: merges.some((m) => m.number === p.number) };
     }],
     [/\/pulls\/(\d+)\/commits$/, (p) => Array.from({ length: 1 + p.extra }, (_, i) => ({
       sha: i === p.extra ? p.sha : 'other', author: { login: p.author }, committer: { login: p.committer }, commit: { message: p.message, verification: { verified: p.verified } },
@@ -89,7 +89,7 @@ async function decide(pulls, { ctx = {}, repo = {}, registry = {} } = {}) {
       const p = all[merge[1] - 1];
       if (p.refuse) return new Response(JSON.stringify({ message: p.refuse }), { status: 405 });
       merges.push({ number: p.number, ...JSON.parse(options.body) });
-      return new Response('{"merged":true}');
+      return p.lost ? new Response('{}', { status: 502 }) : new Response('{"merged":true}');
     }
     for (const [pattern, answer] of routes) {
       const hit = pattern.exec(url.pathname);
@@ -114,6 +114,10 @@ const one = async (pull, more) => {
   const { items, merges } = await decide([pull], more);
   return { ...items[0], merged: merges.length };
 };
+
+test('the lock file may be a small step ahead of the text', async () => {
+  assert.equal((await one({ after: lock('1.4.0') })).outcome, 'merged');
+});
 
 test('a small update with green tests is merged, exactly the commit that was checked', async () => {
   const { items, merges } = await decide([{}]);
@@ -150,7 +154,10 @@ test('what somebody has to look at, and why', async () => {
     [{ jobs: [] }, /not every test ran/],
     [{ test: { ...DEFAULTS.test, created_at: ago(15) } }, /15 days ago/],
     [{ after: lock('1.0.1', { resolved: 'https://evil.test/a.tgz' }) }, /a 1\.0\.1 does not come from the usual registry/],
-    [{ after: lock('1.0.1', { hasInstallScript: true }) }, /a 1\.0\.1 brings a script/],
+    [{ after: lock('2.0.0') }, /says it brings a 1\.0\.1, but no lock file/],
+    [{ after: lock('1.0.0') }, /says it brings a 1\.0\.1, but no lock file/],
+    [{ before: '{"lockfileVersion":1,"dependencies":{}}' }, /package-lock\.json is written in a form that is not known here/],
+    [{ after: '{"lockfileVersion":4}' }, /package-lock\.json is written in a form that is not known here/],
     [{ mergeable: [false] }, /no longer fits/],
     [{ refuse: 'Base branch was modified' }, /would not merge it .*Base branch was modified/],
   ];
@@ -172,11 +179,21 @@ test('what the registries say about the versions that come in', async () => {
   assert.equal((await one({}, facts({ published: ago(7), withdrawn: '' }))).outcome, 'merged');
 });
 
+test('an install script and a warning by its makers count when they are new', async () => {
+  const facts = (what, ...versions) => ({ registry: { facts: async ({ version }) => ({ published: ago(30), withdrawn: '', [what]: versions.includes(version) }) } });
+  assert.match((await one({}, facts('script', '1.0.1'))).why, /^a 1\.0\.1 brings a script that runs when it is installed/);
+  assert.match((await one({}, facts('deprecated', '1.0.1'))).why, /^the makers of a 1\.0\.1 advise against using it/);
+  for (const what of ['script', 'deprecated']) assert.equal((await one({}, facts(what, '1.0.0', '1.0.1'))).outcome, 'merged');
+});
+
 test('a job that is skipped on purpose is fine when the ones that count are named', async () => {
   const jobs = [['test', 'success'], ['release', 'skipped']];
   assert.equal((await one({ jobs }, { ctx: { jobs: ['test'] } })).outcome, 'merged');
   assert.match((await one({ jobs }, { ctx: { jobs: ['test', 'release'] } })).why, /not every test ran \(release\)/);
   assert.match((await one({ jobs }, { ctx: { jobs: ['gone'] } })).why, /not every test ran \(gone\)/);
+  const twice = (second) => one({ jobs: [['test (ubuntu, 22)', 'success'], ['test (ubuntu, 24)', second], ['tests', 'skipped']] }, { ctx: { jobs: ['test'] } });
+  assert.equal((await twice('success')).outcome, 'merged');
+  assert.match((await twice('skipped')).why, /not every test ran \(test\)/);
   assert.equal((await one({ jobs: [['test', 'success'], ['lint', 'failure']], test: { ...DEFAULTS.test, conclusion: 'failure' } }, { ctx: { jobs: ['test'] } })).outcome, 'yours');
 });
 
@@ -198,6 +215,11 @@ test('one update per lock file and run, and a security update goes first', async
 test('a failed merge does not hold up the next one', async () => {
   const { items } = await decide([{ refuse: 'no' }, {}]);
   assert.deepEqual(items.map((i) => i.outcome), ['yours', 'merged']);
+});
+
+test('a merge whose answer got lost is a merge, and is not asked for twice', async () => {
+  const { items, merges } = await decide([{ lost: true }, {}]);
+  assert.deepEqual([items.map((i) => i.outcome), merges.map((m) => m.number)], [['merged', 'waits'], [1]]);
 });
 
 test('nothing is merged in a trial run, or when it was not started from the main branch', async () => {

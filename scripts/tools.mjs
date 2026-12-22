@@ -38,21 +38,26 @@ export async function installProgram(name, dir, opts) {
   mkdirSync(dir, { recursive: true });
   const archive = join(dir, `${name}.tar.gz`);
   writeFileSync(archive, file);
-  const untar = await run('tar', ['-xzf', archive, '-C', dir, name]);
+  const untar = await run('tar', ['-xzf', archive, '-C', dir, name], { cwd: dir });
   if (untar.code !== 0) throw new Error(untar.failed || lastLine(untar.stderr));
   return join(dir, name);
 }
 
-/** Semgrep, Ruff and Lizard in an environment of their own, away from the repository's Python. */
-export async function installPython(source, dir) {
+/**
+ * Semgrep, Ruff and Lizard in an environment of their own, away from the repository's Python. Started
+ * from a folder of ours: Python looks for its own parts in the current one first, and a repository can
+ * hold a file called venv.py or logging.py.
+ */
+export async function installPython(source, dir, start = run) {
   const venv = join(dir, 'python');
+  mkdirSync(dir, { recursive: true });
   const steps = [
-    ['python3', ['-m', 'venv', venv]],
+    ['python3', ['-I', '-m', 'venv', venv]],
     [join(venv, 'bin', 'pip'), ['install', '--quiet', '--disable-pip-version-check', '--only-binary', ':all:',
       '--require-hashes', '-r', join(source, 'tools', 'requirements.txt')]],
   ];
   for (const [cmd, args] of steps) {
-    const done = await run(cmd, args);
+    const done = await start(cmd, args, { cwd: dir });
     if (done.code !== 0) throw new Error(done.failed || lastLine(done.stderr));
   }
   return join(venv, 'bin');

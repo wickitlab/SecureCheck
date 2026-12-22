@@ -26,7 +26,7 @@ on:
         description: 'Where to send a message when something needs you'
         required: false
       ANTHROPIC_API_KEY:
-        description: 'Turns on the AI review of changed code'
+        description: 'Turns on the AI review, which reads new code on a scheduled run'
         required: false
 
 # There is no permissions block here on purpose. A called workflow can only narrow what its caller

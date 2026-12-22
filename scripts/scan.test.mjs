@@ -52,7 +52,7 @@ const find = (results, id) => results.find((r) => r.id === id);
 test('a clean repository: every check says so, or says why there was nothing to do', async (t) => {
   const results = await scan.runAll(context(t));
   assert.deepEqual(states(results), {
-    keys: 'clean', packages: 'clean', code: 'clean', settings: 'clean', eslint: 'skipped', ruff: 'skipped',
+    keys: 'clean', packages: 'skipped', code: 'clean', settings: 'clean', eslint: 'skipped', ruff: 'skipped',
     rust: 'skipped', csharp: 'skipped', complexity: 'clean', duplicates: 'clean', licences: 'clean',
   });
   assert.equal(find(results, 'keys').note, '12 commits');
@@ -64,14 +64,14 @@ test('a scanner that fails is blind, not clean, and the others carry on', async 
     answers: { semgrep: { code: 2, stderr: 'noise\nInvalid rule schema\n', report: null }, lizard: { failed: 'it was still running after 5 minutes' } },
   }));
   const s = states(results);
-  assert.deepEqual([s.keys, s.code, s.complexity, s.packages, s.duplicates], ['blind', 'blind', 'blind', 'clean', 'clean']);
+  assert.deepEqual([s.keys, s.code, s.complexity, s.licences, s.duplicates], ['blind', 'blind', 'blind', 'clean', 'clean']);
   assert.match(find(results, 'keys').why, /could not be installed: the download answered 503/);
-  assert.equal(find(results, 'code').why, 'Invalid rule schema');
+  assert.equal(find(results, 'code').why, 'semgrep: Invalid rule schema');
 });
 
 test('a scanner that ends well but leaves no report is blind', async (t) => {
   const results = await scan.runAll(context(t, { answers: { gitleaks: { stderr: '' }, jscpd: {} } }));
-  assert.equal(find(results, 'keys').why, 'it wrote no report');
+  assert.equal(find(results, 'keys').why, 'gitleaks.json was never written');
   assert.equal(find(results, 'duplicates').state, 'blind');
 });
 
@@ -86,37 +86,55 @@ test('a scanner that fetches its rules gets a second try', async (t) => {
   assert.equal(ctx.calls.filter((c) => c[0] === 'semgrep').length, 2);
 });
 
-test('settings: two scanners look at them, so one of them missing is a note and both is blind', async (t) => {
-  const results = await scan.runAll(context(t, { answers: { semgrep: { code: 2 } } }));
-  assert.equal(find(results, 'settings').state, 'clean');
-  assert.match(find(results, 'settings').note, /only in part/);
-  const none = await scan.runAll(context(t, { answers: { semgrep: { code: 2 }, trivy: { code: 1 } } }));
-  assert.equal(find(none, 'settings').state, 'blind');
+test('settings: two scanners look at them, and without one of them it is not the whole picture', async (t) => {
+  const root = { ID: 'DS002', Title: 'Image user should not be root', Severity: 'HIGH', Status: 'FAIL' };
+  const trivy = { report: { SchemaVersion: 2, Results: [{ Target: 'Dockerfile', Class: 'config', Misconfigurations: [root] }] } };
+  const settings = async (answers) => find(await scan.runAll(context(t, { answers })), 'settings');
+  assert.deepEqual((({ state, count }) => [state, count])(await settings({ trivy })), ['found', 1]);
+  const half = await settings({ trivy, semgrep: { code: 2, stderr: 'no rules' } });
+  assert.deepEqual([half.state, half.why, half.count, half.findings.map((f) => f.rule)], ['blind', 'semgrep: no rules', 1, ['DS002']]);
+  assert.deepEqual((({ state, why }) => [state, why])(await settings({ trivy: { code: 1 } })), ['blind', 'trivy: it stopped with code 1']);
 });
 
 test('packages: who is asked, and when nobody could answer', () => {
   const list = [{ severity: 'high', name: 'a' }];
   const alerts = { findings: list };
   const off = { error: 'Dependabot alerts are switched off' };
-  const trivy = { packages: [], error: '' };
-  const say = (x) => { const r = scan.packagesResult({ alerts, trivy, noLock: [], ...x }); return [r.state, r.count, r.note || r.why]; };
+  const trivy = { packages: [], lists: ['package-lock.json'], error: '' };
+  const nothingRead = { packages: [], lists: [], error: '' };
+  const here = { used: ['npm'], unlocked: [] };
+  const open = { used: ['npm', 'NuGet'], unlocked: ['NuGet'] };
+  const say = (x) => { const r = scan.packagesResult({ alerts, trivy, here, ...x }); return [r.state, r.count, r.note || r.why]; };
   assert.deepEqual(say({}), ['found', 1, "GitHub's alert list"]);
   assert.deepEqual(say({ trivy: { error: 'no database' } }), ['found', 1, "GitHub's alert list"]);
   // A pull request does not use the list, so it never fails over it.
   assert.deepEqual(say({ alerts: null }), ['clean', 0, 'lock files, read with Trivy']);
-  assert.deepEqual(say({ alerts: null, noLock: ['NuGet'] }), ['clean', 0, 'lock files, read with Trivy. NuGet has no lock file, so only a scan of the default branch can check it']);
+  assert.deepEqual(say({ alerts: null, here: open }), ['clean', 0, 'lock files, read with Trivy. There is no lock file for NuGet, so only a scan of the default branch can check that']);
   assert.deepEqual(say({ alerts: off }), ['clean', 0, 'lock files, read with Trivy']);
-  assert.deepEqual(say({ alerts: off, noLock: ['NuGet'] }), ['blind', 0, "NuGet packages have no lock file to read, and GitHub's alert list is not readable (Dependabot alerts are switched off)"]);
+  assert.deepEqual(say({ alerts: off, here: open }), ['blind', 0, "no lock file for NuGet, and GitHub's alert list is not readable (Dependabot alerts are switched off)"]);
   assert.equal(say({ alerts: off, trivy: { error: 'no database' } })[0], 'blind');
   assert.deepEqual(say({ alerts: null, trivy: { error: 'no database' } }), ['blind', 0, 'no database']);
+  // Nothing found because nothing was read is not the same as nothing found.
+  assert.deepEqual(say({ alerts: null, trivy: nothingRead, here: open }), ['skipped', 0, 'no lock file for NuGet, so only a scan of the default branch can check that']);
+  assert.deepEqual(say({ alerts: null, trivy: nothingRead }), ['skipped', 0, 'Trivy could not read the lock files, so only a scan of the default branch can check that']);
+  assert.equal(say({ alerts: off, trivy: nothingRead })[0], 'blind');
+  assert.deepEqual(say({ alerts: off, trivy: nothingRead, here: { used: [], unlocked: [] } }), ['skipped', 0, 'no packages']);
 });
 
-test('packages without a lock file are noticed, for the managers that are in use', () => {
-  const files = { 'app/App.csproj': '<PackageReference Include="X" />', 'tool/Tool.csproj': '<Project />', 'package.json': '{"dependencies":{"a":"1"}}', 'package-lock.json': '{}', 'requirements.txt': 'a==1' };
-  assert.deepEqual(scan.withoutLock(Object.keys(files), (f) => files[f]), ['NuGet']);
-  assert.deepEqual(scan.withoutLock(['package.json'], () => '{"name":"x","dependencies":{}}'), []);
-  assert.deepEqual(scan.withoutLock(['package.json'], () => '{"devDependencies": {\n "a": "1"}}'), ['npm']);
-  assert.deepEqual(scan.withoutLock(['a.csproj', 'packages.lock.json'], () => '<PackageReference'), []);
+test('packages without a lock file are noticed, folder by folder', () => {
+  const look = (files) => scan.packagesHere(Object.keys(files), (f) => files[f]);
+  const npm = '{"dependencies": {\n "a": "1"}}';
+  const nuget = '<PackageReference Include="X" />';
+  assert.deepEqual(look({ 'app/App.csproj': nuget, 'tool/Tool.csproj': '<Project />', 'package.json': npm, 'package-lock.json': '{}', 'requirements.txt': 'a==1' }), { used: ['npm', 'NuGet', 'Python'], unlocked: ['NuGet'] });
+  assert.deepEqual(look({ 'package.json': '{"name":"x","dependencies":{}}' }), { used: [], unlocked: [] });
+  // The lock file of a workspace counts for the folders inside it, and for no others.
+  assert.deepEqual(look({ 'package.json': npm, 'package-lock.json': '{}', 'packages/a/package.json': npm }).unlocked, []);
+  assert.deepEqual(look({ 'web/package.json': npm, 'web/package-lock.json': '{}', 'api/package.json': npm }).unlocked, ['npm in api/']);
+  assert.deepEqual(look({ 'web/package-lock.json': '{}', 'package.json': npm, 'api/package.json': npm }).unlocked, ['npm in the root and 1 more']);
+  assert.deepEqual(look({ 'a/a.csproj': nuget, 'a/packages.lock.json': '{}', 'Directory.Packages.props': '<x/>', 'b/b.csproj': nuget }).unlocked, []);
+  // "flask" or "flask>=2" does not say which version is installed.
+  assert.deepEqual(look({ 'requirements.txt': 'flask>=2.0\n' }).unlocked, ['Python']);
+  assert.deepEqual(look({ 'tests/fixture/package.json': npm, 'node_modules/x/package.json': npm }).used, []);
 });
 
 test('what a scanner says stays on one line of the log', () => {
@@ -169,6 +187,8 @@ test('ESLint runs with the package manager of the project, without install scrip
     const { install, lint } = scan.eslintCommands(files, {});
     assert.ok(install.includes('--ignore-scripts'));
     assert.ok(lint.includes('.securecheck/**'));
+    // What is fetched for it has an exact version.
+    for (const [cmd, yes, name] of [install, lint]) if (cmd === 'npx' && yes === '--yes') assert.match(name, /^(pnpm|yarn)@\d+\.\d+\.\d+$/);
   }
 });
 

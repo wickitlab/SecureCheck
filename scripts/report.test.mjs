@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { alarmsOf, annotation, complete, fails, openly, sarifOf, summaryPage } from './report.mjs';
+import { alarmsOf, annotation, complete, fails, forSecurityTab, openly, sarifOf, summaryPage } from './report.mjs';
 import { blind, counted, looked, skipped } from './scan.mjs';
 
 const key = { check: 'keys', severity: 'critical', rule: 'stripe', text: 'Stripe key', file: 'src/a.js', line: 3, commit: 'abc123' };
@@ -21,6 +21,15 @@ test('a quiet run: hints, counts and guesses do not need anybody', () => {
 
 test('a key that looks real, and a security check that could not look, count on every run', () => {
   assert.deepEqual(titles([looked('keys', [key, guess]), blind('packages', 'down')]), ['Key in src/a.js:3', 'Packages: could not look']);
+});
+
+test('checks that went blind together are one thing to look at', () => {
+  const checks = [blind('packages', 'other'), blind('code', 'semgrep: no rules'), blind('settings', 'semgrep: no rules', { count: 1, findings: [hint] })];
+  assert.deepEqual(alarmsOf({ checks, full: false }).map((a) => [a.title, a.text]), [['Packages: could not look', 'other.'], ['Code and Settings: could not look', 'semgrep: no rules.']]);
+});
+
+test('what the AI review found before it stopped counts as well', () => {
+  assert.deepEqual(titles([blind('ai', 'no credit', { count: 1, findings: [read] })]), ['AI review: could not look', 'Anyone can delete (high)']);
 });
 
 test('a hole in a package counts on the weekly run, when it is serious and has a fix', () => {
@@ -66,14 +75,16 @@ test('a step that died is not taken for a clean one', () => {
   assert.equal(complete(results, { ai: false }).checks.at(-1).state, 'skipped');
 });
 
-const results = (checks, more) => complete({ version: 2, sha: 'c0ffee', event: 'push', full: false, since: 'this push', isPublic: false, checks, ...more }, { ai: false });
+const results = (checks, more) => complete({ version: 2, sha: 'c0ffee', event: 'push', full: false, range: { label: 'this push' }, isPublic: false, checks, ...more }, { ai: false });
 
 test('the page says what each check found, and text from a scanner can not become markup', () => {
   const nasty = { ...hint, isNew: true, text: '<img src=x> | [click](http://evil) `a`', file: 'src/a b.js' };
-  const page = summaryPage({ results: results([looked('code', [hint, nasty]), blind('packages', 'x | y'), counted('complexity', 7, { note: 'big ones' })]), alarms: [], failed: false, repo: 'o/r' });
+  const page = summaryPage({ results: results([looked('code', [hint, nasty]), blind('packages', 'x | y'), blind('settings', 'half', { count: 1, findings: [hint] }), counted('complexity', 7, { note: 'big ones' })]), alarms: [], failed: false, repo: 'o/r' });
   assert.match(page, /^## SecureCheck: nothing needs you/);
   assert.match(page, /\| Code \| 2 \(2 high\), 1 new \|/);
   assert.match(page, /\| Packages \| \*\*Could not look:\*\* x &#124; y \|/);
+  assert.match(page, /\| Settings \| \*\*Could not look:\*\* half\. Found all the same: 1 \(1 high\) \|/);
+  assert.match(page, /"New" means a line that changed in this push\./);
   assert.match(page, /\| Complex functions \| 7 \| big ones \|/);
   assert.ok(page.includes('(https://github.com/o/r/blob/c0ffee/src/a%20b.js#L9)'));
   assert.ok(!page.includes('<img') && !page.includes('[click]('));
@@ -97,6 +108,14 @@ test('findings for code scanning carry a place, a level and a score', () => {
   assert.deepEqual(run.tool.driver.rules.map((r) => r.properties['security-severity']), ['8.0', '8.0']);
 });
 
+test('code scanning repeats what it is told on the page of a pull request, so there the packages stay out', () => {
+  const checks = [looked('keys', [key]), looked('packages', [hole()]), looked('code', [hint]), looked('ai', [read]), looked('licences', [hint])];
+  const kinds = (event, isPublic) => forSecurityTab({ event, checks }, isPublic).map((f) => f.check);
+  assert.deepEqual(kinds('pull_request', true), ['keys', 'code']);
+  assert.deepEqual(kinds('schedule', true), ['keys', 'packages', 'code']);
+  assert.deepEqual(kinds('pull_request', false), ['keys', 'packages', 'code']);
+});
+
 /** The script as the action runs it. */
 function runReport(t, written, env = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'report-'));
@@ -114,7 +133,7 @@ function runReport(t, written, env = {}) {
   return { log, text, outputs: Object.fromEntries(text('out').trim().split('\n').map((l) => l.split('='))) };
 }
 
-const weekly = (isPublic) => ({ version: 2, sha: 'c0ffee', event: 'schedule', full: true, since: 'the last 8 days', isPublic, checks: [looked('packages', [hole()]), looked('ai', [read])] });
+const weekly = (isPublic) => ({ version: 2, sha: 'c0ffee', event: 'schedule', full: true, range: { label: 'the last 8 days' }, isPublic, checks: [looked('packages', [hole()]), looked('ai', [read])] });
 
 test('a public repository: nothing private in the log, the page, the download or the marks', (t) => {
   for (const isPublic of [true, null]) {
